@@ -131,6 +131,9 @@ ns.TALENT_FALLBACK = {
     ["Improved Power Word: Shield"] = { perRank = true, heal = { ["power word: shield"] = 5 } },
     -- Crit shields
     ["Divine Aegis"]           = { perRank = true, aegis = { ["*"] = 5 } },
+    -- Mana back on crit: chance is per rank, refund is a % of the spell's base cost
+    ["Illumination"]           = { perRank = true, refund = { chance = 20, pct = 50,
+                                   spells = { "flash of light", "holy light", "light's vigil", "holy shock" } } },
     ["Spiritual Healing"]      = { perRank = true, heal = { ["*"] = 3 } },
     ["Twin Disciplines"]       = { perRank = true, heal = { ["@instant"] = 1 } },
     ["Improved Rejuvenation"]  = { perRank = true, heal = { ["rejuvenation"] = 5 } },
@@ -146,7 +149,7 @@ ns.TALENT_FALLBACK = {
     ["Tidal Focus"]            = { perRank = true, cost = { ["*"] = 1 } },
     -- Crit chance %
     ["Holy Specialization"]    = { perRank = true, crit = { ["@holy"] = 1 } },
-    ["Holy Power"]             = { perRank = true, crit = { ["@holy"] = 1 } },
+    ["Holy Power"]             = { perRank = true, crit = { ["holy shock"] = 2, ["*"] = 1 } },  -- Forever: Holy Shock 3%, others 1% per rank
     ["Improved Regrowth"]      = { perRank = true, crit = { ["regrowth"] = 5 } },
     ["Tidal Mastery"]          = { perRank = true, crit = { ["*"] = 1 } },
 }

@@ -9,7 +9,7 @@ local HRA = {}
 _G.HealRankAdvisor = HRA
 ns.HRA = HRA
 
-local VERSION = "1.5.1"
+local VERSION = "1.6.0"
 local GCD     = 1.5
 local DB        -- account-wide settings  (HealRankAdvisorDB)
 local CDB       -- per-character data     (HealRankAdvisorCharDB)
@@ -20,6 +20,7 @@ local DEFAULTS = {
     group         = true,   -- multiply group heals by number of targets
     untrained     = true,   -- show ranks available at your level but not trained
     hotByDuration = false,  -- HoT HPS = total / HoT duration instead of / cast time
+    highestOnly   = false,  -- only the highest rank you know of each spell
     sort          = "spell",
     minimap       = { hide = false },   -- LibDBIcon button settings (position, hidden)
 }
@@ -64,8 +65,13 @@ end
 
 local function Clean(s)
     if not s then return "" end
-    s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("[\r\n]+", " ")
+    s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("[\r\n]+", " "):gsub("\226\128\153", "'")
     return s
+end
+
+-- Lower-case spell name with straight apostrophes, used to match names in talent text.
+local function LowerName(name)
+    return (name:lower():gsub("\226\128\153", "'"))
 end
 
 -- WoW Forever (like Midnight) can hand addons "secret" values, e.g. a unit's health
@@ -376,9 +382,9 @@ end
 -- ============================================================
 local function SplitNames(s)
     local names = {}
-    s = s:gsub(" and ", ","):gsub("%s*,%s*", ",")
+    s = s:gsub(" and ", ","):gsub(" or ", ","):gsub("%s*,%s*", ",")
     for n in s:gmatch("[^,]+") do
-        n = n:gsub("^%s+", ""):gsub("%s+$", "")
+        n = n:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^and ", ""):gsub("^or ", "")
         if n ~= "" then names[#names + 1] = n end
     end
     return names
@@ -426,9 +432,25 @@ function ns.ParseTalentText(text, mods, src)
         local conditional = clause:find("when activated") or clause:find("your next") or clause:find(" when cast on")
             or clause:find("after ") or clause:find("chance to ")
 
+        -- Mana back on crit: "After getting a critical effect from your Flash of Light, Holy
+        -- Light, Light's Vigil, or Holy Shock heal spell you have a 100% chance to gain Mana
+        -- equal to 50% of the base cost of the spell" (Illumination). Checked before the
+        -- conditional filter, since it starts with "after".
+        if clause:find("critical") and clause:find("gain mana") and clause:find("base cost") then
+            local chunk = clause:match("critical %a+ from (.-) heal spells?") or clause:match("critical %a+ from (.-) spells?")
+            local chance = Pct(clause:match("([%d%.]+)%% chance to gain mana")) or 100
+            local back = Pct(clause:match("mana equal to ([%d%.]+)%% of the base cost"))
+                or (clause:find("mana equal to the base cost") and 100)
+            if chunk and back and chance > 0 then
+                for _, n in ipairs(TalentTargets(chunk)) do
+                    mods.refund[n] = { chance = chance, pct = back, sources = { src } }
+                end
+                found = true
+            end
+
         -- Crit shields: "Your non-periodic critical heals create a protective shield on the
         -- target, absorbing 15% of the amount healed" (Divine Aegis)
-        if clause:find("critical heal") and clause:find("absorb") then
+        elseif clause:find("critical heal") and clause:find("absorb") then
             local pct = Pct(clause:match("absorbing ([%d%.]+)%%"))
             if pct and pct > 0 then
                 AddMod(mods.aegis, "*", pct, src)
@@ -450,8 +472,11 @@ function ns.ParseTalentText(text, mods, src)
             local chunk, pct = clause:match("critical %a+ chance of (.-) by ([%d%.]+)%%")
             if not chunk then chunk, pct = clause:match("critical %a+ chance for (.-) by ([%d%.]+)%%") end
             pct = Pct(pct)
+            -- "...of your Holy Shock spell by 3%, and all other spells by 1%" (Holy Power)
+            local other = Pct(clause:match("all other spells by ([%d%.]+)%%")) or 0
             if chunk and pct and pct > 0 then
-                for _, n in ipairs(TalentTargets(chunk)) do AddMod(mods.crit, n, pct, src) end
+                for _, n in ipairs(TalentTargets(chunk)) do AddMod(mods.crit, n, pct - other, src) end
+                if other > 0 then AddMod(mods.crit, "*", other, src) end
                 found = true
             end
 
@@ -668,7 +693,7 @@ local function TalentText(t)
 end
 
 function HRA:GetTalentMods(talents)
-    local mods = { cast = {}, dur = {}, heal = {}, cost = {}, crit = {}, aegis = {} }
+    local mods = { cast = {}, dur = {}, heal = {}, cost = {}, crit = {}, aegis = {}, refund = {} }
     talents = talents or self.talents or self:ReadTalents()
     for _, t in ipairs(talents) do
         local name, rank = t.name, t.rank
@@ -689,6 +714,12 @@ function HRA:GetTalentMods(talents)
             for sp, v in pairs(fb.cost or {}) do AddMod(mods.cost, sp, v * mult, src .. "*") end
             for sp, v in pairs(fb.crit or {}) do AddMod(mods.crit, sp, v * mult, src .. "*") end
             for sp, v in pairs(fb.aegis or {}) do AddMod(mods.aegis, sp, v * mult, src .. "*") end
+            if fb.refund then
+                for _, sp in ipairs(fb.refund.spells) do
+                    mods.refund[sp] = { chance = math.min(100, fb.refund.chance * mult), pct = fb.refund.pct,
+                                        sources = { src .. "*" } }
+                end
+            end
         end
     end
     return mods
@@ -701,7 +732,7 @@ ns.HOT_IDS = {}
 for _, defs in pairs(ns.SPELLS) do
     for i, def in ipairs(defs) do
         def.order = i
-        def.lname = def.name:lower()
+        def.lname = LowerName(def.name)
         if def.hot then for _, r in ipairs(def.ranks) do ns.HOT_IDS[r[1]] = true end end
     end
 end
@@ -731,7 +762,7 @@ function HRA:BuildEntries()
                 local pick
                 for _, cand in ipairs(id) do
                     local cn = SpellName(cand)
-                    if cn and cn:lower() == def.lname and ns.ParseHeal(SpellDesc(cand), false) then
+                    if cn and LowerName(cn) == def.lname and ns.ParseHeal(SpellDesc(cand), false) then
                         pick = cand
                         break
                     end
@@ -739,7 +770,7 @@ function HRA:BuildEntries()
                 id = pick
             end
             local nm = id and SpellName(id)
-            if nm and nm:lower() == def.lname then
+            if nm and LowerName(nm) == def.lname then
                 add({ id = id, def = def, rank = ri, level = LearnLevel(id, r[2]),
                       baseCast = r[3], known = Known(id) })
             end
@@ -750,7 +781,7 @@ function HRA:BuildEntries()
     local autoCount = 0
     IterSpellbook(function(id, name, sub)
         if not id or not name or seen[id] or IsPassive(id) then return end
-        local lname = name:lower()
+        local lname = LowerName(name)
         sub = sub or SpellSubtext(id) or ""
         local rank = tonumber(sub:match("(%d+)")) or 0
         local def = byName[lname]
@@ -1082,6 +1113,18 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     local clientCost = ManaCost(e.id)
     local mana = clientCost
 
+    -- Mana back on crit (Illumination): average cost per cast =
+    --   cost - crit chance x proc chance x refund % x base cost.
+    -- "Base cost" is the cost before cost-reduction talents. Counted with the Crit option,
+    -- because without crits there is no refund. Shields never crit, so never refund.
+    local refund = mods.refund and mods.refund[def.lname]
+    local refundAmt, baseCost = 0, clientCost
+    if costPct > 0 and costPct < 100 then baseCost = clientCost / (1 - costPct / 100) end
+    if refund and canCrit and DB.crit and clientCost > 0 then
+        refundAmt = (critTotal / 100) * (refund.chance / 100) * (refund.pct / 100) * baseCost
+        mana = math.max(0, clientCost - refundAmt)
+    end
+
     row.castNow, row.cast = castNow, cast
     row.absorb = def.absorb
     row.channel, row.totem = def.channel, def.totem
@@ -1090,6 +1133,7 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     row.cd, row.ch, row.mult = cd, ch, mult
     row.healPct, row.healSrc, row.healIncluded, row.healVerified, row.extraMult = healPct, healSrc, healIncluded, healVerified, extraMult
     row.costPct, row.costSrc, row.clientCost = costPct, costSrc, clientCost
+    row.refund, row.refundAmt, row.baseCost = refund, refundAmt, baseCost
     row.critTal, row.critSrc = critTal, critSrc
     row.critAdd, row.critClient, row.critTotal = critAdd, critPct, critTotal
     row.bonusShare, row.shareMeasured = share, measured
@@ -1128,11 +1172,34 @@ function HRA:ComputeRows()
     local critTalent = (mods.crit["*"] and mods.crit["*"].amount or 0)
         + (schoolKey and mods.crit[schoolKey] and mods.crit[schoolKey].amount or 0)
 
+    -- "Highest rank only": the highest rank you know of each spell (plus, if
+    -- "Untrained ranks" is on, the higher ranks you could train).
+    local best = {}
+    if DB.highestOnly then
+        for _, e in ipairs(entries) do
+            if e.known then
+                local key = (e.rank and e.rank > 0) and e.rank or (e.level or 0) / 1000
+                local b = best[e.def]
+                if not b or key > b.key then best[e.def] = { key = key, id = e.id } end
+            end
+        end
+    end
+    local function wanted(e)
+        if e.known then
+            return not DB.highestOnly or (best[e.def] and best[e.def].id == e.id)
+        end
+        if not (DB.untrained and e.level > 0 and e.level <= level) then return false end
+        if DB.highestOnly and best[e.def] then
+            local key = (e.rank and e.rank > 0) and e.rank or (e.level or 0) / 1000
+            return key > best[e.def].key
+        end
+        return true
+    end
+
     local function computeAll()
         local rows = {}
         for _, e in ipairs(entries) do
-            local show = e.known or (DB.untrained and e.level > 0 and e.level <= level)
-            if show then rows[#rows + 1] = self:ComputeEntry(e, mods, sig, bonus, critPct, level) end
+            if wanted(e) then rows[#rows + 1] = self:ComputeEntry(e, mods, sig, bonus, critPct, level) end
         end
         return rows
     end
@@ -1337,6 +1404,17 @@ local function RowOnEnter(self)
             1, r.healIncluded and 1 or 0.9, r.healIncluded and 1 or 0.3)
         GT:AddLine("  " .. r.healSrc, 0.6, 0.6, 0.6, true)
     end
+    if r.refund then
+        local rf = r.refund
+        if r.refundAmt > 0 then
+            GT:AddDoubleLine("Mana back on crit:", ("-%.1f per cast on average"):format(r.refundAmt), 0.8, 0.8, 0.8, 1, 0.9, 0.3)
+            GT:AddLine(("  %.1f%% crit x %s%% chance x %s%% of base cost %s  (%s)"):format(r.critTotal,
+                FmtSec(rf.chance), FmtSec(rf.pct), FmtInt(r.baseCost), table.concat(rf.sources, ", ")), 0.6, 0.6, 0.6, true)
+            GT:AddLine(("  game cost %s, average cost %s"):format(FmtInt(r.clientCost), FmtInt(r.mana)), 0.6, 0.6, 0.6)
+        elseif not DB.crit then
+            GT:AddLine(("  %s not counted (Crit option off)"):format(table.concat(rf.sources, ", ")), 0.6, 0.6, 0.6)
+        end
+    end
     if r.costPct > 0 then
         GT:AddDoubleLine("Talent mana cost:", ("-%s%%"):format(FmtSec(r.costPct)), 0.8, 0.8, 0.8, 1, 1, 1)
         GT:AddLine(("  already in the game's mana cost  (%s)"):format(r.costSrc), 0.6, 0.6, 0.6, true)
@@ -1400,6 +1478,7 @@ local OPTION_TIPS = {
     group = "Multiply group heals (Prayer of Healing, Chain Heal, Tranquility, ...) by the number of targets they hit.",
     untrained = "Also list ranks you could train at your level but haven't yet (shown in grey).",
     hotByDuration = "HoT HPS = total heal / HoT duration (healing per second on the target) instead of total heal / time spent casting.",
+    highestOnly = "Only show the highest rank you know of each spell (plus higher ranks you could train, if Untrained ranks is ticked). HPS and HPM colours then compare the spells with each other.",
 }
 
 -- Draws a rectangular border of the given thickness, `inset` px inside the frame edge
@@ -1546,6 +1625,7 @@ local function MakeFrame()
     local opts = {
         { "crit", "Crit" }, { "group", "Group heals" },
         { "untrained", "Untrained ranks" }, { "hotByDuration", "HoT HPS by duration" },
+        { "highestOnly", "Highest rank only" },
     }
     f.checks = {}
     for _, o in ipairs(opts) do
@@ -1719,14 +1799,16 @@ function HRA:Render()
     end
 
     -- HPS / HPM colours: each spell gets its own red (lowest) -> green (highest)
-    -- range, built from the ranks you know.
+    -- range, built from the ranks you know. With "Highest rank only" there is one
+    -- known rank per spell, so the spells are compared with each other instead.
     local ranges = {}
     local pending = false
+    local function rangeKey(r) return DB.highestOnly and "all" or r.e.def end
     for _, r in ipairs(rows) do
         if r.pending then pending = true end
         if r.known and not r.pending then
-            local g = ranges[r.e.def]
-            if not g then g = {}; ranges[r.e.def] = g end
+            local g = ranges[rangeKey(r)]
+            if not g then g = {}; ranges[rangeKey(r)] = g end
             if r.hps then g.hpsLo = math.min(g.hpsLo or r.hps, r.hps); g.hpsHi = math.max(g.hpsHi or r.hps, r.hps) end
             if r.hpm then g.hpmLo = math.min(g.hpmLo or r.hpm, r.hpm); g.hpmHi = math.max(g.hpmHi or r.hpm, r.hpm) end
         end
@@ -1781,7 +1863,7 @@ function HRA:Render()
 
             local durCol = (r.durSrc == "observed" and COLOR.green) or (r.durSrc == "talent" and COLOR.yellow) or nil
             set("dur", (r.effDur and not r.channel) and (FmtSec(r.effDur) .. "s") or "-", durCol)
-            set("mana", FmtInt(r.mana))
+            set("mana", FmtInt(r.mana), (r.refundAmt or 0) > 0 and COLOR.yellow or nil)
             -- Crit chance (HoT ticks can crit in WoW Forever). Yellow = includes talents.
             if r.canCrit then
                 local critCol = (not DB.crit and COLOR.grey) or (r.critAdd > 0 and COLOR.yellow) or nil
@@ -1790,7 +1872,7 @@ function HRA:Render()
                 set("crit", "-")
             end
             set("heal", FmtInt(r.total))
-            local g = ranges[r.e.def] or {}
+            local g = ranges[rangeKey(r)] or {}
             set("hps", r.hps and ("%.1f"):format(r.hps) or "-", { Grad(r.hps, g.hpsLo, g.hpsHi) })
             set("hpm", r.hpm and ("%.2f"):format(r.hpm) or "-", { Grad(r.hpm, g.hpmLo, g.hpmHi) })
         end
@@ -1978,6 +2060,7 @@ local OPTION_LIST = {
     { key = "group",         name = "Group heals hit every target" },
     { key = "untrained",     name = "Show untrained ranks" },
     { key = "hotByDuration", name = "HoT HPS by duration" },
+    { key = "highestOnly",   name = "Highest rank only" },
 }
 
 -- Applies an option change from the table window, the Settings panel or a slash command.
@@ -2086,6 +2169,8 @@ local function SlashHandler(msg)
         for sp, m in pairs(mods.cost) do any = true; print(("  %s: mana cost -%s%%  (%s)"):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
         for sp, m in pairs(mods.crit) do any = true; print(("  %s: crit +%s%%  (%s)"):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
         for _, m in pairs(mods.aegis) do any = true; print(("  critical heals: shield for %s%% of the heal  (%s)"):format(FmtSec(m.amount), table.concat(m.sources, ", "))) end
+        for sp, m in pairs(mods.refund) do any = true; print(("  %s: crits have a %s%% chance to refund %s%% of the base cost  (%s)"):format(
+            sp, FmtSec(m.chance), FmtSec(m.pct), table.concat(m.sources, ", "))) end
         print("  (mana cost talents are already included in the game's spell costs)")
         if not any then print("  none") end
         print("  (* = read from the addon's fallback table instead of the talent tooltip)")
@@ -2170,7 +2255,7 @@ function handlers.ADDON_LOADED(loadedName)
 
     -- Before 1.4.0 the options lived in the per-character table: carry them over once.
     if firstAccountLoad then
-        for _, k in ipairs({ "crit", "group", "untrained", "hotByDuration", "sort" }) do
+        for _, k in ipairs({ "crit", "group", "untrained", "hotByDuration", "highestOnly", "sort" }) do
             if CDB[k] ~= nil then DB[k] = CDB[k] end
         end
         if type(CDB.minimap) == "table" then DB.minimap = MergeDefaults(CDB.minimap, DEFAULTS.minimap) end

@@ -29,13 +29,13 @@ Each spell gets its own block, with one row per rank.
 | **Base** | The rank's **base heal**: what one cast heals with 0 healing power. |
 | **Cast** | Cast time. *Inst* = instant, *ch* = channelled. |
 | **HoT** | How long a heal over time lasts. |
-| **Mana** | Mana cost. |
+| **Mana** | Mana cost. With Illumination it's the *average* cost per cast, after mana refunded by crits (shown in yellow). |
 | **Crit** | Your chance to crit with this spell, talents included. |
 | **Avg Heal** | The average amount one cast heals with your gear, crits included. |
 | **HPS** | Healing per second: how fast the rank heals. |
 | **HPM** | Healing per mana: how efficient the rank is. |
 
-**HPS and HPM are colour-coded within each spell**, from red (that spell's lowest) through yellow to green (that spell's highest), across the ranks you know. This tells you at a glance which rank of *this* spell is fastest or most efficient. As a rule of thumb, a fast, high-HPS rank is for emergencies and a high-HPM rank is for long fights where mana matters.
+**HPS and HPM are colour-coded within each spell**, from red (that spell's lowest) through yellow to green (that spell's highest), across the ranks you know. With **Highest rank only** ticked, the colours compare your spells with each other instead. This tells you at a glance which rank of *this* spell is fastest or most efficient. As a rule of thumb, a fast, high-HPS rank is for emergencies and a high-HPM rank is for long fights where mana matters.
 
 **Coef and Base marked with ~** are estimates. They become exact once the addon has measured them (see below).
 
@@ -43,10 +43,10 @@ Each spell gets its own block, with one row per rank.
 
 **Click a column header** (Spell, Coef, Base, Mana, Avg Heal, HPS, HPM) to sort by it.
 
-### Colours in the Cast, HoT and Crit columns
+### Colours in the Cast, HoT, Mana and Crit columns
 
 - **Normal** – straight from the game.
-- **Yellow** – a talent changed this value (for example Holy Specialization adding crit).
+- **Yellow** – a talent changed this value (for example Holy Specialization adding crit, or Illumination lowering the average mana cost).
 - **Green** – confirmed by your own cast (see *Confirming HoT durations* below).
 
 ---
@@ -59,6 +59,7 @@ The tick boxes along the bottom of the table change how the numbers are worked o
 - **Group heals** – multiplies heals like Prayer of Healing and Chain Heal by the number of people they hit.
 - **Untrained ranks** – also shows ranks you could train at your level (in grey). Handy for deciding whether a trip to the trainer is worth it.
 - **HoT HPS by duration** – for heals over time, shows healing per second on the target instead of healing per second of your casting time.
+- **Highest rank only** – shows just the highest rank you know of each spell. If **Untrained ranks** is also ticked, higher ranks you could train still appear in grey.
 
 Your options and the minimap button position are shared by all your characters.
 
@@ -117,6 +118,8 @@ Do this once per rank. Respeccing clears the confirmation, since your talents ma
 
 **Divine Aegis** is included: when it's talented, the average shield from your critical heals is added to each heal (shown when you hover a row).
 
+**Illumination** (Holy paladins) is included: crits with Flash of Light, Holy Light, Light's Vigil or Holy Shock can give back half the spell's base mana cost. The Mana column shows the average cost per cast after that refund, which raises HPM. It depends on crits, so it's only counted while **Crit** is ticked.
+
 **Talents** are read automatically, including cast time, HoT duration, healing, mana cost and crit talents. Type `/hra talents` to see what was found. Effects that only happen sometimes (like Inner Focus or Illumination) aren't counted.
 
 **WoW Forever heals the addon doesn't know by name** are detected automatically and marked **(auto)**. Their Coef and Base are rough guesses until measured.
@@ -164,6 +167,6 @@ Type `/hra minimap` to hide or show it. The addon list button next to the minima
 
 ---
 
-**Version** 1.5.1 · **Author** MendeleevForever · **CurseForge project** 1762670
+**Version** 1.6.0 · **Author** MendeleevForever · **CurseForge project** 1762670
 
 Uses LibStub, CallbackHandler-1.0, LibDataBroker-1.1 and LibDBIcon-1.0 for the minimap button.
