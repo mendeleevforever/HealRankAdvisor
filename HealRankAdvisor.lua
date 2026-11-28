@@ -9,7 +9,7 @@ local HRA = {}
 _G.HealRankAdvisor = HRA
 ns.HRA = HRA
 
-local VERSION = "1.6.0"
+local VERSION = "1.6.1"
 local GCD     = 1.5
 local DB        -- account-wide settings  (HealRankAdvisorDB)
 local CDB       -- per-character data     (HealRankAdvisorCharDB)
@@ -1096,12 +1096,16 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     local perTarget = directAvg + hotAvg
     local total     = perTarget * factor
 
+    -- ---- Combo (Light's Vigil: only heals through the next Holy Shock) ----
+    local partner = def.combo and self.ctx and self.ctx.partners and self.ctx.partners[def.combo]
+
     -- ---- Time used for HPS ----
     local time
     if def.channel then
         time = effDur or castNow
     else
         time = math.max(cast, GCD)
+        if partner then time = time + math.max(partner.cast, GCD) end
         if DB.hotByDuration and hotAvg > 0 and effDur and effDur > 0 and not def.totem then
             time = effDur
         end
@@ -1120,13 +1124,22 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     local refund = mods.refund and mods.refund[def.lname]
     local refundAmt, baseCost = 0, clientCost
     if costPct > 0 and costPct < 100 then baseCost = clientCost / (1 - costPct / 100) end
+    if partner then mana = clientCost + partner.cost end
     if refund and canCrit and DB.crit and clientCost > 0 then
-        refundAmt = (critTotal / 100) * (refund.chance / 100) * (refund.pct / 100) * baseCost
-        mana = math.max(0, clientCost - refundAmt)
+        -- At most one refund per cast. A heal that hits several targets (Light's Vigil)
+        -- refunds if at least one of its heals crits: 1 - (1 - crit)^targets.
+        -- (Assumed; to be confirmed in game.)
+        local c = critTotal / 100
+        local targets = def.targets and math.max(1, math.floor(factor + 0.5)) or 1
+        local anyCrit = 1 - (1 - c) ^ targets
+        refundAmt = anyCrit * (refund.chance / 100) * (refund.pct / 100) * baseCost
+        row.refundChance = anyCrit
+        mana = math.max(0, mana - refundAmt)
     end
 
     row.castNow, row.cast = castNow, cast
     row.absorb = def.absorb
+    row.combo, row.partner = def.combo, partner
     row.channel, row.totem = def.channel, def.totem
     row.ttDur, row.effDur, row.durSrc = ttDur, (hot > 0) and effDur or nil, durSrc
     row.direct, row.hot, row.bD, row.bH = direct, hot, bD, bH
@@ -1166,7 +1179,19 @@ function HRA:ComputeRows()
     local school = ns.CLASS_SCHOOL[class] or 2
     local critPct = GetSpellCritChance and GetSpellCritChance(school) or 0
     if Secret(critPct) or type(critPct) ~= "number" then critPct = 0 end
-    self.ctx = { school = school }
+    self.ctx = { school = school, partners = {} }
+    -- Spells another row depends on (Light's Vigil -> Holy Shock): highest known rank
+    local needed = {}
+    for _, e in ipairs(entries) do if e.def.combo then needed[e.def.combo] = true end end
+    for _, e in ipairs(entries) do
+        if needed[e.def.lname] and e.known then
+            local p = self.ctx.partners[e.def.lname]
+            if not p or (e.rank or 0) > p.rank then
+                self.ctx.partners[e.def.lname] = { id = e.id, rank = e.rank or 0, name = e.def.name,
+                    cost = ManaCost(e.id), cast = CastMs(e.id) / 1000 }
+            end
+        end
+    end
     -- Crit talents that cover all your heals (e.g. Holy Specialization), for the header line
     local schoolKey = (school == 2 and "@holy") or (school == 4 and "@nature") or nil
     local critTalent = (mods.crit["*"] and mods.crit["*"].amount or 0)
@@ -1315,7 +1340,20 @@ local function RowOnEnter(self)
         return
     end
     GT:AddLine(" ")
-    if r.channel then
+    if r.combo then
+        if r.partner then
+            GT:AddDoubleLine("Combo:", ("%s + %s (Rank %d)"):format(r.name, r.partner.name, r.partner.rank),
+                0.8, 0.8, 0.8, 1, 1, 1)
+            GT:AddLine(("  cast %s, then %s on the same target: the Holy Shock heals the target and their party. "
+                .. "Mana and time include both casts (%s + %s mana, 2 global cooldowns)."):format(
+                r.name, r.partner.name, FmtInt(r.clientCost), FmtInt(r.partner.cost)), 0.6, 0.6, 0.6, true)
+        else
+            GT:AddLine("  needs Holy Shock to heal: learn it to see this combo's mana and time", 1, 0.5, 0.3, true)
+        end
+    end
+    if r.partner then
+        GT:AddDoubleLine("Cast time:", ("%ss  (two instant casts)"):format(FmtSec(r.time)), 0.8, 0.8, 0.8, 1, 1, 1)
+    elseif r.channel then
         GT:AddDoubleLine("Channel:", FmtSec(r.time) .. "s", 0.8, 0.8, 0.8, 1, 1, 1)
     else
         GT:AddDoubleLine("Cast time:", r.cast > 0 and (FmtSec(r.cast) .. "s") or "Instant (1.5s GCD)", 0.8, 0.8, 0.8, 1, 1, 1)
@@ -1408,9 +1446,14 @@ local function RowOnEnter(self)
         local rf = r.refund
         if r.refundAmt > 0 then
             GT:AddDoubleLine("Mana back on crit:", ("-%.1f per cast on average"):format(r.refundAmt), 0.8, 0.8, 0.8, 1, 0.9, 0.3)
-            GT:AddLine(("  %.1f%% crit x %s%% chance x %s%% of base cost %s  (%s)"):format(r.critTotal,
+            local multi = (r.combo or (r.tf and r.tf > 1)) and r.factor > 1
+            local critText = multi
+                and ("%.1f%% chance at least one of %s heals crits"):format((r.refundChance or 0) * 100, FmtSec(r.factor))
+                or ("%.1f%% crit"):format(r.critTotal)
+            GT:AddLine(("  %s x %s%% chance x %s%% of base cost %s, once per cast  (%s)"):format(critText,
                 FmtSec(rf.chance), FmtSec(rf.pct), FmtInt(r.baseCost), table.concat(rf.sources, ", ")), 0.6, 0.6, 0.6, true)
-            GT:AddLine(("  game cost %s, average cost %s"):format(FmtInt(r.clientCost), FmtInt(r.mana)), 0.6, 0.6, 0.6)
+            GT:AddLine(("  game cost %s, average cost %s"):format(FmtInt(r.clientCost + (r.partner and r.partner.cost or 0)),
+                FmtInt(r.mana)), 0.6, 0.6, 0.6)
         elseif not DB.crit then
             GT:AddLine(("  %s not counted (Crit option off)"):format(table.concat(rf.sources, ", ")), 0.6, 0.6, 0.6)
         end
@@ -1841,6 +1884,7 @@ function HRA:Render()
             if r.tf and r.tf > 1 and DB.group then nameText = nameText .. ("  |cff9c8d70x%s|r"):format(FmtSec(r.tf)) end
             if r.e.def.auto then nameText = nameText .. " |cff9c8d70(auto)|r" end
             if r.e.def.absorb then nameText = nameText .. " |cff9c8d70(absorb)|r" end
+            if r.e.def.combo then nameText = nameText .. " |cff9c8d70(+Shock)|r" end
         end
         set("name", nameText, COLOR.gold)
         set("rank", (r.rank and r.rank > 0) and tostring(r.rank) or "-")
@@ -1852,6 +1896,7 @@ function HRA:Render()
         else
             local castText
             if r.channel then castText = FmtSec(r.time) .. "s ch"
+            elseif r.partner then castText = "2 GCD"
             elseif r.cast <= 0 then castText = "Inst"
             else castText = FmtSec(r.cast) .. "s" end
             set("cast", castText, r.castAdjusted and COLOR.yellow or nil)

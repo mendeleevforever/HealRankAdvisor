@@ -31,6 +31,8 @@ ns.SCHOOL_NAME  = { [2] = "Holy", [4] = "Nature" }
 --   targetsDefault  used only when the tooltip doesn't state the target count
 --   absorb      damage shield (Power Word: Shield): never crits; only talents that name it apply
 --   cooldown    seconds, shown in the row tooltip
+--   combo       name (lower case) of a spell that must be cast after this one for it
+--               to heal; its highest known rank's mana and cast time are added
 ns.SPELLS = {
     PRIEST = {
         { name = "Lesser Heal", coef = "cast",
@@ -90,6 +92,13 @@ ns.SPELLS = {
                     {19942,50,1.5}, {19943,58,1.5} } },
         { name = "Holy Shock", coef = 1.5 / 3.5,
           ranks = { {20473,40}, {20929,48}, {20930,56} } },
+        -- WoW Forever Holy capstone. Light's Vigil itself doesn't heal: "The caster's next
+        -- Holy Shock on the target incurs no cooldown and heals the target and their party
+        -- for X to Y." So the row is the combo Light's Vigil + Holy Shock: the party heal
+        -- from the Vigil tooltip, both spells' mana, and two global cooldowns.
+        -- Spell ID unknown: found through the spellbook once talented.
+        { name = "Light's Vigil", combo = "holy shock", targets = 5, coef = 1.5 / 3.5 / 3,
+          ranks = { {nil,40} } },
     },
 
     SHAMAN = {

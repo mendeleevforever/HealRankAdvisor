@@ -114,11 +114,13 @@ Do this once per rank. Respeccing clears the confirmation, since your talents ma
 
 **Penance** fires 3 bolts over a 2-second channel. Its numbers cover all three bolts, and each bolt can crit. It has a 12-second cooldown.
 
+**Light's Vigil** (Holy paladins) doesn't heal on its own: your next Holy Shock on the Vigil's target heals that target and their whole party, much like Prayer of Healing. Its row, marked **(+Shock)**, is the whole combo: the party heal from the Vigil's tooltip, the mana of both spells (Light's Vigil plus your highest Holy Shock rank) and the time of both casts (two global cooldowns, shown as *2 GCD*). Hover the row for the breakdown.
+
 **Group heals.** Coef and Base are for one target. Avg Heal counts every target when **Group heals** is ticked.
 
 **Divine Aegis** is included: when it's talented, the average shield from your critical heals is added to each heal (shown when you hover a row).
 
-**Illumination** (Holy paladins) is included: crits with Flash of Light, Holy Light, Light's Vigil or Holy Shock can give back half the spell's base mana cost. The Mana column shows the average cost per cast after that refund, which raises HPM. It depends on crits, so it's only counted while **Crit** is ticked.
+**Illumination** (Holy paladins) is included: crits with Flash of Light, Holy Light, Light's Vigil or Holy Shock can give back half the spell's base mana cost. The Mana column shows the average cost per cast after that refund, which raises HPM. Each cast refunds at most once: for Light's Vigil, the refund happens if at least one of the party heals crits. It depends on crits, so it's only counted while **Crit** is ticked.
 
 **Talents** are read automatically, including cast time, HoT duration, healing, mana cost and crit talents. Type `/hra talents` to see what was found. Effects that only happen sometimes (like Inner Focus or Illumination) aren't counted.
 
@@ -167,6 +169,6 @@ Type `/hra minimap` to hide or show it. The addon list button next to the minima
 
 ---
 
-**Version** 1.6.0 · **Author** MendeleevForever · **CurseForge project** 1762670
+**Version** 1.6.1 · **Author** MendeleevForever · **CurseForge project** 1762670
 
 Uses LibStub, CallbackHandler-1.0, LibDataBroker-1.1 and LibDBIcon-1.0 for the minimap button.
