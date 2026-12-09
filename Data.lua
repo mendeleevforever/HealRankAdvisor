@@ -14,9 +14,10 @@ local addonName, ns = ...
 -- spellID may be a list of candidate IDs: the first whose tooltip reads as a heal is used.
 -- (learnLevel is only a fallback; the client is asked first.)
 
+-- Spell names here are English. On other clients the addon uses the names the game
+-- reports for these spell IDs; the English names are kept for TALENT_FALLBACK.
 -- Spell school used for crit chance (2 = Holy, 4 = Nature)
 ns.CLASS_SCHOOL = { PRIEST = 2, PALADIN = 2, DRUID = 4, SHAMAN = 4 }
-ns.SCHOOL_NAME  = { [2] = "Holy", [4] = "Nature" }
 
 -- Field reference
 --   coef        number  -> +healing coefficient for the spell's single component
@@ -31,6 +32,9 @@ ns.SCHOOL_NAME  = { [2] = "Holy", [4] = "Nature" }
 --   targetsDefault  used only when the tooltip doesn't state the target count
 --   absorb      damage shield (Power Word: Shield): never crits; only talents that name it apply
 --   cooldown    seconds, shown in the row tooltip
+--   hybrid      tooltip lists a damage amount before the heal (Holy Shock, Holy Nova,
+--               Penance): the non-English tooltip reader takes the LAST amount
+--   volley      bolts fired instantly and then every interval (Penance)
 --   combo       name (lower case) of a spell that must be cast after this one for it
 --               to heal; its highest known rank's mana and cast time are added
 ns.SPELLS = {
@@ -58,11 +62,11 @@ ns.SPELLS = {
         -- 1316995 (rank 4). Other spells share the name "Penance" (and even "Rank 4") - the
         -- hidden bolt spells, e.g. 1316991 "Healing for 466 every 1 sec for 2 sec" and
         -- 1316993 "Dealing 105 Holy damage every 1 sec" - so only the castable IDs are listed.
-        { name = "Penance", channel = true, baseDur = 2, coef = 2.0 / 3.5, cooldown = 12,
+        { name = "Penance", channel = true, baseDur = 2, coef = 2.0 / 3.5, cooldown = 12, volley = true, hybrid = true,
           ranks = { {402174,30}, {1240720,40}, {1240721,50}, {1316995,60} } },
         { name = "Prayer of Healing", targets = 5, coef = 3.0 / 3.5 / 3,
           ranks = { {596,30,3.0}, {996,40,3.0}, {10960,50,3.0}, {10961,60,3.0}, {25316,60,3.0} } },
-        { name = "Holy Nova", targets = 5, coef = 1.5 / 3.5 / 3,
+        { name = "Holy Nova", targets = 5, coef = 1.5 / 3.5 / 3, hybrid = true,
           ranks = { {15237,20}, {15430,28}, {15431,36}, {27799,44}, {27800,52}, {27801,60} } },
         { name = "Desperate Prayer", coef = 1.5 / 3.5,
           ranks = { {13908,10}, {19236,18}, {19238,26}, {19240,34}, {19241,42}, {19242,50}, {19243,58} } },
@@ -90,15 +94,16 @@ ns.SPELLS = {
         { name = "Flash of Light", coef = "cast",
           ranks = { {19750,20,1.5}, {19939,26,1.5}, {19940,34,1.5}, {19941,42,1.5},
                     {19942,50,1.5}, {19943,58,1.5} } },
-        { name = "Holy Shock", coef = 1.5 / 3.5,
+        { name = "Holy Shock", coef = 1.5 / 3.5, hybrid = true,
           ranks = { {20473,40}, {20929,48}, {20930,56} } },
         -- WoW Forever Holy capstone. Light's Vigil itself doesn't heal: "The caster's next
         -- Holy Shock on the target incurs no cooldown and heals the target and their party
         -- for X to Y." So the row is the combo Light's Vigil + Holy Shock: the party heal
         -- from the Vigil tooltip, both spells' mana, and two global cooldowns.
-        -- Spell ID unknown: found through the spellbook once talented.
+        -- Rank IDs from the user's client: 1310911 (rank 1), 1311590 (rank 2), 1311595 (rank 3).
+        -- Learn levels 40/50/60 are only a fallback: the game is asked first.
         { name = "Light's Vigil", combo = "holy shock", targets = 5, coef = 1.5 / 3.5 / 3,
-          ranks = { {nil,40} } },
+          ranks = { {1310911,40}, {1311590,50}, {1311595,60} } },
     },
 
     SHAMAN = {
@@ -161,6 +166,7 @@ ns.TALENT_FALLBACK = {
     ["Holy Power"]             = { perRank = true, crit = { ["holy shock"] = 2, ["*"] = 1 } },  -- Forever: Holy Shock 3%, others 1% per rank
     ["Improved Regrowth"]      = { perRank = true, crit = { ["regrowth"] = 5 } },
     ["Tidal Mastery"]          = { perRank = true, crit = { ["*"] = 1 } },
+    ["Thundering Strikes"]     = { perRank = true, crit = { ["*"] = 1 } },   -- Forever: all spells and attacks
 }
 
 -- Spells that mention healing but don't belong in a heal-efficiency table.

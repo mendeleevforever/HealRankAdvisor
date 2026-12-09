@@ -122,11 +122,19 @@ Do this once per rank. Respeccing clears the confirmation, since your talents ma
 
 **Illumination** (Holy paladins) is included: crits with Flash of Light, Holy Light, Light's Vigil or Holy Shock can give back half the spell's base mana cost. The Mana column shows the average cost per cast after that refund, which raises HPM. Each cast refunds at most once: for Light's Vigil, the refund happens if at least one of the party heals crits. It depends on crits, so it's only counted while **Crit** is ticked.
 
-**Talents** are read automatically, including cast time, HoT duration, healing, mana cost and crit talents. Type `/hra talents` to see what was found. Effects that only happen sometimes (like Inner Focus or Illumination) aren't counted.
+**Talents** are read automatically, including cast time, HoT duration, healing, mana cost and crit talents. Crit talents count whether they name your heals, a school ("your Holy spells") or every spell, such as the Shaman talent Thundering Strikes ("all spells and attacks"). Crit that only applies to melee or ranged attacks is ignored. Type `/hra talents` to see what was found. Effects that only happen sometimes (like Inner Focus) aren't counted.
 
 **WoW Forever heals the addon doesn't know by name** are detected automatically and marked **(auto)**. Their Coef and Base are rough guesses until measured.
 
 ---
+
+## Languages
+
+Heal Rank Advisor is available in **English, German, French, Spanish, Portuguese and Russian**. It switches automatically to your game client's language: the table, tooltips, options and chat messages are all translated, and spell names are shown exactly as your game shows them.
+
+The addon gets its numbers by reading spell and talent tooltips, and each language words them differently. English has been checked in game; the other languages use a reader written for their wording, which hasn't been tested on a real client yet. If something looks wrong in your language, `/hra debug` and `/hra talents` show what the addon read, and a screenshot of the spell's tooltip helps fix it.
+
+On non-English clients, heals the addon doesn't know by name aren't detected automatically (the **(auto)** rows).
 
 ## The minimap button
 
@@ -163,12 +171,12 @@ Type `/hra minimap` to hide or show it. The addon list button next to the minima
 
 ### Known limitations
 
-- Only English game clients are supported, because the addon reads spell tooltips.
+- The numbers have only been verified on English clients; the other languages are untested (see *Languages*).
 - Effects that only trigger sometimes (Inner Focus, Illumination, Renewed Hope, Litany of Light) aren't included.
 - Coef and Base marked **~** are estimates until measured.
 
 ---
 
-**Version** 1.6.1 · **Author** MendeleevForever · **CurseForge project** 1762670
+**Version** 1.7.1 · **Author** MendeleevForever · **CurseForge project** 1762670
 
 Uses LibStub, CallbackHandler-1.0, LibDataBroker-1.1 and LibDBIcon-1.0 for the minimap button.

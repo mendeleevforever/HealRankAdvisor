@@ -8,8 +8,10 @@ local addonName, ns = ...
 local HRA = {}
 _G.HealRankAdvisor = HRA
 ns.HRA = HRA
+local L = ns.L                  -- translations (Locales.lua); unknown keys return the English text
+local PREFIX = "|cff00ff96HealRankAdvisor:|r "
 
-local VERSION = "1.6.1"
+local VERSION = "1.7.1"
 local GCD     = 1.5
 local DB        -- account-wide settings  (HealRankAdvisorDB)
 local CDB       -- per-character data     (HealRankAdvisorCharDB)
@@ -70,8 +72,9 @@ local function Clean(s)
 end
 
 -- Lower-case spell name with straight apostrophes, used to match names in talent text.
+-- ns.Lower (Locales.lua) also lower-cases accented Latin and Cyrillic letters.
 local function LowerName(name)
-    return (name:lower():gsub("\226\128\153", "'"))
+    return (ns.Lower(name):gsub("\226\128\153", "'"))
 end
 
 -- WoW Forever (like Midnight) can hand addons "secret" values, e.g. a unit's health
@@ -114,7 +117,7 @@ local function ReportError(err, stack)
     ERRORS[#ERRORS + 1] = { msg = msg, stack = stack or "", count = 1, time = date and date("%H:%M:%S") or "" }
     if not errorNotified then
         errorNotified = true
-        print("|cffff4040HealRankAdvisor:|r an error was caught. Type |cffffff00/hra errors|r to view and copy it.")
+        print("|cffff4040HealRankAdvisor:|r " .. L["an error was caught. Type /hra errors to view and copy it."])
     end
 end
 HRA.errors = ERRORS
@@ -377,6 +380,172 @@ function ns.ParseHeal(desc, requireHealWord)
 end
 
 -- ============================================================
+-- TOOLTIP READER FOR OTHER LANGUAGES
+-- German, French, Spanish, Portuguese and Russian tooltips word things differently,
+-- so this reader doesn't rely on grammar. It finds the numbers and looks at what's
+-- next to them: a time unit, "%", a distance, "every", or a range word ("bis", "à",
+-- "a", "até", "до", "-"). Untested on real non-English clients.
+-- ============================================================
+local UNIT_TIME = {
+    sec = 1, secs = 1, second = 1, seconds = 1, s = 1,
+    sek = 1, sekunde = 1, sekunden = 1, seconde = 1, secondes = 1,
+    seg = 1, segundo = 1, segundos = 1,
+    ["с"] = 1, ["сек"] = 1, ["секунда"] = 1, ["секунды"] = 1, ["секунд"] = 1, ["секунду"] = 1,
+    min = 60, mins = 60, minute = 60, minutes = 60, minuten = 60, minuto = 60, minutos = 60,
+    ["мин"] = 60, ["минута"] = 60, ["минуты"] = 60, ["минут"] = 60, ["минуту"] = 60,
+}
+local UNIT_DIST = {
+    yard = true, yards = true, m = true, meter = true, metern = true, ["mètre"] = true, ["mètres"] = true,
+    metro = true, metros = true, ["м"] = true, ["метр"] = true, ["метра"] = true, ["метров"] = true,
+}
+local EVERY = { "every", "alle", "toutes les", "chaque", "a cada", "cada", "каждые", "каждую", "каждый", "раз в" }
+local RANGE_JOIN = { ["-"] = true, to = true, bis = true, ["à"] = true, a = true, ["até"] = true, ["до"] = true }
+local WORD = "[%a\128-\255]+"
+
+-- Lower case, plain quotes and dashes, and numbers written the English way
+-- ("1.039" / "1 039" -> "1039", "0,5" -> "0.5").
+local function NormalizeIntl(text, keepCase)
+    local t = Clean(text)
+    if not keepCase then t = ns.Lower(t) end      -- ns.Lower never changes byte positions
+    t = t:gsub("\226\128[\147\148]", "-"):gsub("\226\136\146", "-")                 -- en/em dash, minus
+    t = t:gsub("\194\171", '"'):gsub("\194\187", '"')                               -- « »
+    t = t:gsub("\226\128[\156\157\158]", '"'):gsub("\226\128\152", "'")             -- “ ” „ ‘
+    -- A ' that isn't between two letters is a quote mark ('Heilen'), not an apostrophe (d'incantation)
+    t = t:gsub("^'", '"'):gsub("'$", '"')
+    t = t:gsub("([^%a\128-\255])'", '%1"'):gsub("'([^%a\128-\255])", '"%1')
+    t = t:gsub("(%d)\194\160(%d%d%d)%f[%D]", "%1%2"):gsub("(%d)\226\128\175(%d%d%d)%f[%D]", "%1%2")
+    t = t:gsub("\194\160", " "):gsub("\226\128\175", " ")
+    t = t:gsub("(%d) (%d%d%d)%f[%D]", "%1%2")
+    t = t:gsub("(%d)%.(%d%d%d)%f[%D]", "%1%2")
+    t = t:gsub("(%d),(%d)", "%1.%2")
+    return t
+end
+ns.NormalizeIntl = NormalizeIntl
+
+function ns.ParseHealIntl(desc, def)
+    if not desc or desc == "" then return nil end
+    def = def or {}
+    local t = NormalizeIntl(desc)
+
+    -- Every number, and what kind of number it is
+    local toks = {}
+    for s, num, e in t:gmatch("()(%d+%.?%d*)()") do
+        local v = tonumber((num:gsub("%.$", "")))
+        local tok = { s = s, e = e, v = v, kind = "num" }
+        local after = t:sub(e)
+        if after:find("^%s*%%") then
+            tok.kind = "pct"
+        else
+            local w = after:match("^%s*(" .. WORD .. ")")
+            if w and UNIT_TIME[w] then
+                tok.kind, tok.v = "time", v * UNIT_TIME[w]
+                local before = t:sub(math.max(1, s - 16), s - 1)
+                for _, ew in ipairs(EVERY) do
+                    if before:find(ew .. "%s*$") then tok.interval = true break end
+                end
+            elseif w and UNIT_DIST[w] then
+                tok.kind = "dist"
+            end
+        end
+        if v then toks[#toks + 1] = tok end
+    end
+
+    -- "295 bis 341", "de 295 à 341", "от 295 до 341", "295-341"
+    local ranges, used = {}, {}
+    for i = 1, #toks - 1 do
+        local a, b = toks[i], toks[i + 1]
+        if not used[i] and a.kind == "num" and b.kind == "num" then
+            local join = t:sub(a.e, b.s - 1):gsub("^%s+", ""):gsub("%s+$", "")
+            if RANGE_JOIN[join] and b.v >= a.v then
+                ranges[#ranges + 1] = { min = a.v, max = b.v, i = i }
+                used[i], used[i + 1] = true, true
+            end
+        end
+    end
+
+    local lone, times, intervals = {}, {}, {}
+    for i, k in ipairs(toks) do
+        if k.kind == "num" and not used[i] then
+            lone[#lone + 1] = { v = k.v, i = i }
+        elseif k.kind == "time" then
+            local list = k.interval and intervals or times
+            list[#list + 1] = { v = k.v, i = i }
+        end
+    end
+
+    local p = {}
+    if def.absorb then                                      -- "absorbing 381 damage"
+        local n = (lone[1] and lone[1].v) or (ranges[1] and ranges[1].min)
+        if not n then return nil end
+        p.min, p.max, p.absorb = n, n, true
+        return p
+    end
+
+    if def.volley then                                      -- Penance
+        local iv = intervals[1] and intervals[1].v or 1
+        local dur
+        for _, tm in ipairs(times) do dur = math.max(dur or 0, tm.v) end
+        local r = ranges[#ranges]
+        local bolt = r and { r.min, r.max } or (lone[#lone] and { lone[#lone].v, lone[#lone].v })
+        if bolt and dur and iv > 0 then
+            local bolts = 1 + math.floor(dur / iv + 0.001)
+            p.min, p.max, p.bolts, p.boltMin, p.boltMax, p.dur = bolt[1] * bolts, bolt[2] * bolts, bolts, bolt[1], bolt[2], dur
+            return p
+        end
+        return nil
+    end
+
+    if #intervals > 0 then                                  -- ticking heal (Tranquility, totems)
+        local iv = intervals[1]
+        local best, bestD
+        for _, n in ipairs(lone) do
+            local d = math.abs(n.i - iv.i)
+            if not best or d < bestD or (d == bestD and n.v > best.v) then best, bestD = n, d end
+        end
+        if best then
+            p.tick, p.interval = best.v, iv.v
+            p.dur = times[1] and times[1].v
+            return p
+        end
+    end
+
+    if #ranges > 0 then                                     -- direct heal
+        local r = def.hybrid and ranges[#ranges] or ranges[1]
+        p.min, p.max = r.min, r.max
+    end
+    if #times > 0 and #lone > 0 then                        -- heal over time: largest lone number
+        local big = lone[1]
+        for _, n in ipairs(lone) do if n.v > big.v then big = n end end
+        p.hotTotal, p.dur = big.v, times[1].v
+    elseif not p.min and #lone > 0 and #times == 0 then     -- single direct amount
+        local n = def.hybrid and lone[#lone] or lone[1]
+        p.min, p.max = n.v, n.v
+    end
+    if p.min or p.hotTotal or p.tick then return p end
+    return nil
+end
+
+-- English reader first (also catches untranslated tooltips), then the other-language one.
+function ns.ParseHealAny(desc, def)
+    local p = ns.ParseHeal(desc, false)
+    if not p and not ns.IS_ENGLISH then p = ns.ParseHealIntl(desc, def) end
+    return p
+end
+
+-- "Next rank:" line of a talent tooltip, in any supported language.
+local NEXT_RANK = { "next rank", "nächster rang", "rang suivant", "siguiente rango", "rango siguiente",
+                    "próximo grau", "próxima classificação", "próximo nível", "следующий уровень", "следующий ранг" }
+local function IsNextRankLine(tx)
+    local l = ns.Lower(tx)
+    if type(TOOLTIP_TALENT_NEXT_RANK) == "string" and TOOLTIP_TALENT_NEXT_RANK ~= "" then
+        local g = ns.Lower(TOOLTIP_TALENT_NEXT_RANK):gsub("[:%s]+$", "")
+        if g ~= "" and l:find(g, 1, true) == 1 then return true end
+    end
+    for _, w in ipairs(NEXT_RANK) do if l:find(w, 1, true) == 1 then return true end end
+    return false
+end
+
+-- ============================================================
 -- TALENT DETECTION
 -- Builds { cast = { [spell] = {amount, sources} }, dur = { ... } }
 -- ============================================================
@@ -406,7 +575,7 @@ local function TalentTargets(chunk)
     local out = {}
     for _, n in ipairs(SplitNames(chunk)) do
         n = n:gsub(" spells?$", ""):gsub("^the ", "")
-        if n == "spells" or n == "healing" or n == "heals" or n == "healing spell" then
+        if n == "spells" or n == "healing" or n == "heals" or n == "healing spell" or n == "all" or n == "all your" then
             out[#out + 1] = "*"
         elseif n:find("instant") then
             out[#out + 1] = "@instant"
@@ -414,7 +583,7 @@ local function TalentTargets(chunk)
             out[#out + 1] = "@holy"
         elseif n == "nature" then
             out[#out + 1] = "@nature"
-        elseif n ~= "" then
+        elseif n ~= "" and not n:find("attacks?$") then      -- "attacks": not a heal
             out[#out + 1] = n
         end
     end
@@ -467,17 +636,38 @@ function ns.ParseTalentText(text, mods, src)
                 found = true
             end
 
-        -- Crit: "Increases the critical effect chance of your Holy spells by 5%"
-        elseif clause:find("critical") and clause:find("chance") and clause:find("increas") and not conditional then
+        -- Crit: "Increases the critical effect chance of your Holy spells by 5%",
+        -- "Improves your chance to get a critical strike with all spells and attacks by 1%"
+        -- (Thundering Strikes). "chance to get a critical" is not a proc, so this branch
+        -- uses its own conditional check instead of `conditional`.
+        elseif clause:find("critical") and clause:find("chance")
+               and (clause:find("increas") or clause:find("improv"))
+               and not (clause:find("when activated") or clause:find("your next") or clause:find(" when cast on")
+                        or clause:find("after ") or clause:find(" while ") or clause:find(" against ")
+                        or clause:find(" on targets") or clause:find("for [%d%.]+ sec")) then
             local chunk, pct = clause:match("critical %a+ chance of (.-) by ([%d%.]+)%%")
             if not chunk then chunk, pct = clause:match("critical %a+ chance for (.-) by ([%d%.]+)%%") end
+            if not chunk then chunk, pct = clause:match("critical %a+ chance with (.-) by ([%d%.]+)%%") end
+            if not chunk then chunk, pct = clause:match("chance to get a critical %a+ with (.-) by ([%d%.]+)%%") end
+            if not chunk then chunk, pct = clause:match("chance to critically %a+ with (.-) by ([%d%.]+)%%") end
+            if not chunk then
+                -- "Increases your (spell) critical strike chance by 1%": no target named
+                pct = clause:match("critical %a+ chance by ([%d%.]+)%%")
+                if pct then chunk = "spells" end
+            end
             pct = Pct(pct)
             -- "...of your Holy Shock spell by 3%, and all other spells by 1%" (Holy Power)
             local other = Pct(clause:match("all other spells by ([%d%.]+)%%")) or 0
+            -- Melee/ranged-only crit ("with melee weapons", "weapon attacks") doesn't affect heals
+            local physicalOnly = chunk and not clause:find("spell")
+                and (clause:find("attack") or clause:find("melee") or clause:find("weapon")
+                     or clause:find("ranged") or clause:find("physical"))
             if chunk and pct and pct > 0 then
-                for _, n in ipairs(TalentTargets(chunk)) do AddMod(mods.crit, n, pct - other, src) end
-                if other > 0 then AddMod(mods.crit, "*", other, src) end
-                found = true
+                if not physicalOnly then
+                    for _, n in ipairs(TalentTargets(chunk)) do AddMod(mods.crit, n, pct - other, src) end
+                    if other > 0 then AddMod(mods.crit, "*", other, src) end
+                end
+                found = true          -- understood (even if it doesn't apply to heals)
             end
 
         -- Healing %: "Increases the amount healed by your Renew spell by 15%",
@@ -518,6 +708,204 @@ function ns.ParseTalentText(text, mods, src)
     return found
 end
 
+-- ============================================================
+-- TALENT READER FOR OTHER LANGUAGES
+-- Recognises each effect by key words in all supported languages, takes the numbers
+-- ("%" or seconds) from the clause, and finds the spells it names by comparing with
+-- the game's own (localized) spell names. Untested on real non-English clients.
+-- ============================================================
+local STEM = {
+    crit    = { "critical", "krit", "critique", "crític", "критич" },
+    mana    = { "mana", "maná", "ман" },
+    cost    = { "cost", "kosten", "coût", "coste", "custo", "стоимост", "затрат", "расход" },
+    base    = { "base", "grund", "базов" },
+    cast    = { "cast time", "casting time", "zauberzeit", "temps d'incantation", "incantation", "tiempo de lanzamiento",
+                "lanzamiento", "tempo de lançamento", "lançamento", "conjuração", "время произнесения",
+                "время применения", "произнесен" },
+    dur     = { "duration", "dauer", "durée", "duración", "duração", "длительност", "продолжительност", "время действия" },
+    heal    = { "heal", "soin", "sana", "sanac", "curac", "cura", "исцел", "лечени", "восполн" },   -- + "heil" (not "heilig")
+    effect  = { "effect", "wirkung", "effekt", "effet", "efecto", "efeito", "эффект" },
+    absorb  = { "absorb", "absorv", "поглощ" },
+    up      = { "increas", "improv", "erhöh", "verbesser", "augment", "amélior", "aument", "mejor", "melhor",
+                "увелич", "повыш" },
+    down    = { "reduc", "decreas", "lower", "shorten", "verring", "verkürz", "senk", "réduit", "rédui", "diminu",
+                "reduz", "уменьш", "сниж", "сокращ" },
+    cond    = { "your next", "nächst", "prochain", "siguiente", "próxim", "следующ",
+                "when activated", "bei aktivierung", "lorsqu'il est activé", "al activarse", "quando ativad", "при активации",
+                " while ", " während ", " pendant ", " mientras ", " enquanto ", " пока ",
+                "when cast on", "auf ziele", "sur des cibles", "en objetivos", "em alvos", "на цели" },
+    instant = { "instant", "spontan", "sofort", "instantané", "instantáne", "instantâne", "мгновен" },
+    holy    = { "holy spells", "heiligzauber", "zauber der schule heilig", "sorts du sacré", "sorts de sacré",
+                "hechizos sagrados", "hechizos de sagrado", "feitiços sagrados", "feitiços de sagrado",
+                "заклинаний света", "заклинания света", "заклинаниям света", "школы света" },
+    nature  = { "nature spells", "naturzauber", "zauber der schule natur", "sorts de nature", "hechizos de naturaleza",
+                "feitiços de natureza", "заклинаний природы", "заклинания природы", "заклинаниям природы", "школы природы" },
+    all     = { "all spells", "alle zauber", "aller zauber", "allen zaubern", "tous les sorts", "tous vos sorts",
+                "todos los hechizos", "todos tus hechizos", "todos os feitiços", "todos os seus feitiços",
+                "всех заклинаний", "все заклинания", "всем заклинаниям",
+                "healing spells", "heilzauber", "sorts de soins", "hechizos de sanación", "feitiços de cura",
+                "исцеляющих заклинаний", "заклинаний исцеления" },
+    other   = { "all other", "alle anderen", "aller anderen", "allen anderen", "tous les autres", "los demás",
+                "todos los otros", "todos os outros", "os demais", "остальных", "прочих" },
+    spell   = { "spell", "zauber", "sort", "hechizo", "feitiço", "заклинан" },
+    phys    = { "attack", "melee", "weapon", "ranged", "physical", "nahkampf", "waffe", "distanz", "angriff",
+                "mêlée", "arme", "attaque", "cuerpo a cuerpo", "arma", "ataque", "corpo a corpo",
+                "ближн", "оружи", "дальн", "атак" },
+}
+
+local function Has(t, key)
+    for _, w in ipairs(STEM[key]) do
+        local pos = t:find(w, 1, true)
+        if pos then return pos end
+    end
+    if key == "heal" then                    -- German "Heilung"/"heilt", but not "heilig" (holy)
+        local init = 1
+        while true do
+            local pos = t:find("heil", init, true)
+            if not pos then return nil end
+            if t:sub(pos + 4, pos + 5) ~= "ig" then return pos end
+            init = pos + 4
+        end
+    end
+    return nil
+end
+
+local function IsLetterByte(c)
+    return c ~= nil and c ~= "" and (c:find("%a") ~= nil or c:byte() >= 128)
+end
+
+local function IsUpperAt(text, pos)
+    local b1, b2 = text:byte(pos, pos + 1)
+    if not b1 then return false end
+    if b1 >= 65 and b1 <= 90 then return true end                                    -- A-Z
+    if b1 == 195 and b2 and b2 >= 128 and b2 <= 158 then return true end              -- À-Þ
+    if b1 == 208 and b2 and ((b2 >= 144 and b2 <= 175) or b2 == 129) then return true end   -- А-Я, Ё
+    return false
+end
+
+-- Spells (localized names, longest first) and categories named in a clause.
+-- `clause` is lower case; `clauseCase` is the same text with its original case.
+-- Some spell names are ordinary words too (German "Heilen", French "Soins",
+-- Portuguese "Cura"), so:
+--   * if the clause quotes names ('Heilen', «Исцеление»), only quoted names count;
+--   * otherwise a one-word name containing a heal word only counts when it is
+--     capitalized mid-sentence (French/Spanish/Portuguese) - never in German,
+--     where every noun is capitalized.
+local function FindTargets(clause, names, clauseCase)
+    local out, work = {}, clause
+    local quoted = clause:find('"', 1, true) ~= nil
+    for _, n in ipairs(names) do
+        if n ~= "" then
+            local ambiguous = not n:find(" ") and Has(n, "heal") ~= nil
+            local init = 1
+            while true do
+                local s, e = work:find(n, init, true)
+                if not s then break end
+                local before, after = work:sub(s - 1, s - 1), work:sub(e + 1, e + 1)
+                local ok = not IsLetterByte(before) and not IsLetterByte(after)
+                if ok then
+                    local inQuotes = before == '"' and after == '"'
+                    if quoted then
+                        ok = inQuotes
+                    elseif ambiguous then
+                        local midSentence = clause:sub(1, s - 1):find("%S") ~= nil
+                        ok = ns.LOCALE ~= "deDE" and clauseCase ~= nil and midSentence and IsUpperAt(clauseCase, s)
+                    end
+                end
+                if ok then
+                    out[#out + 1] = { key = n, pos = s }
+                    work = work:sub(1, s - 1) .. string.rep("#", e - s + 1) .. work:sub(e + 1)
+                end
+                init = e + 1
+            end
+        end
+    end
+    work = work:gsub('"[^"]*"', "")   -- quoted names we don't know aren't categories
+    if Has(work, "all") then out[#out + 1] = { key = "*" } end
+    if Has(work, "instant") then out[#out + 1] = { key = "@instant" } end
+    if Has(work, "holy") then out[#out + 1] = { key = "@holy" } end
+    if Has(work, "nature") then out[#out + 1] = { key = "@nature" } end
+    return out
+end
+
+function ns.ParseTalentTextIntl(text, mods, src, names)
+    local t, tc = NormalizeIntl(text), NormalizeIntl(text, true)
+    -- "0.5 sek." in the middle of a sentence must not end the clause
+    local function keepUnit(d, w) if UNIT_TIME[ns.Lower(w)] then return d .. " " .. w end end
+    t = t:gsub("(%d)%s*(" .. WORD .. ")%.", keepUnit) .. ". "
+    tc = tc:gsub("(%d)%s*(" .. WORD .. ")%.", keepUnit) .. ". "
+    local found = false
+    for cs, clause in t:gmatch("()(.-)%.%s") do
+        local clauseCase = (#t == #tc) and tc:sub(cs, cs + #clause - 1) or nil
+        local pcts, secs = {}, {}
+        for pos, num in clause:gmatch("()(%d+%.?%d*)%s*%%") do pcts[#pcts + 1] = { v = tonumber(num), s = pos } end
+        for pos, num, w in clause:gmatch("()(%d+%.?%d*)%s*(" .. WORD .. ")") do
+            if UNIT_TIME[w] then secs[#secs + 1] = { v = tonumber(num) * UNIT_TIME[w], s = pos } end
+        end
+        local cond = Has(clause, "cond")
+        local targets = FindTargets(clause, names, clauseCase)
+        local function forTargets(fn, allIfNone)
+            local any = false
+            for _, tg in ipairs(targets) do fn(tg); any = true end
+            if not any and allIfNone and Has(clause, "spell") then fn({ key = "*" }) end
+        end
+
+        if Has(clause, "crit") and Has(clause, "mana") and Has(clause, "base") and #pcts > 0 then
+            -- Mana back on crit (Illumination): the % right before "base cost" is the refund
+            local bpos = Has(clause, "base")
+            local refundTok
+            for _, pc in ipairs(pcts) do if pc.s < bpos then refundTok = pc end end
+            refundTok = refundTok or pcts[#pcts]
+            local chance = 100
+            for _, pc in ipairs(pcts) do if pc ~= refundTok then chance = pc.v break end end
+            for _, tg in ipairs(targets) do
+                if tg.pos then mods.refund[tg.key] = { chance = chance, pct = refundTok.v, sources = { src } } end
+            end
+            found = true
+
+        elseif Has(clause, "crit") and Has(clause, "absorb") and #pcts > 0 then
+            AddMod(mods.aegis, "*", pcts[1].v, src)                -- Divine Aegis
+            found = true
+
+        elseif Has(clause, "mana") and Has(clause, "cost") and Has(clause, "down") and #pcts > 0 and not cond then
+            forTargets(function(tg) AddMod(mods.cost, tg.key, pcts[1].v, src) end, true)
+            found = true
+
+        elseif Has(clause, "crit") and Has(clause, "up") and #pcts > 0 and not cond then
+            local physicalOnly = Has(clause, "phys") and not Has(clause, "spell")
+            if not physicalOnly then
+                local other = (Has(clause, "other") and #pcts >= 2) and pcts[2].v or 0
+                local named = false
+                for _, tg in ipairs(targets) do AddMod(mods.crit, tg.key, pcts[1].v - other, src); named = true end
+                if other > 0 then AddMod(mods.crit, "*", other, src)
+                elseif not named then AddMod(mods.crit, "*", pcts[1].v, src) end
+            end
+            found = true
+
+        elseif Has(clause, "up") and (Has(clause, "heal") or Has(clause, "effect") or Has(clause, "absorb"))
+               and #pcts > 0 and not cond and not Has(clause, "dur") then
+            forTargets(function(tg) AddMod(mods.heal, tg.key, pcts[1].v, src) end, true)
+            found = true
+        end
+
+        -- Cast time / HoT duration in seconds: each named spell takes the first
+        -- number after its name ("Rejuvenation by 3 sec, Regrowth by 6 sec").
+        local isCast = Has(clause, "cast") and Has(clause, "down")
+        local isDur = (not isCast) and Has(clause, "dur") and Has(clause, "up")
+        if (isCast or isDur) and #secs > 0 then
+            local tbl = isCast and mods.cast or mods.dur
+            for _, tg in ipairs(targets) do
+                if tg.pos then                                  -- named spells only
+                    local v = secs[#secs].v
+                    for _, sc in ipairs(secs) do if sc.s > tg.pos then v = sc.v break end end
+                    if v > 0 then AddMod(tbl, tg.key, v, src); found = true end
+                end
+            end
+        end
+    end
+    return found
+end
+
 -- Sum of a talent effect that applies to a spell: its own name plus matching categories.
 local function Applicable(tbl, def, isInstant, school, namedOnly)
     local total, srcs, schoolWide = 0, {}, 0
@@ -529,6 +917,7 @@ local function Applicable(tbl, def, isInstant, school, namedOnly)
         for _, sname in ipairs(m.sources) do srcs[#srcs + 1] = sname end
     end
     take(def.lname)
+    if def.ename and def.ename ~= def.lname then take(def.ename) end   -- TALENT_FALLBACK uses English
     if namedOnly then return total, table.concat(srcs, ", "), schoolWide end
     take("*")
     if isInstant then take("@instant") end
@@ -656,7 +1045,7 @@ local function TooltipLines(data)
     for idx, line in ipairs(data.lines) do
         local tx = line.leftText
         if idx > 1 and type(tx) == "string" and not Secret(tx) then
-            if tx:lower():find("^next rank") then break end
+            if IsNextRankLine(tx) then break end
             parts[#parts + 1] = Clean(tx)
         end
     end
@@ -678,7 +1067,7 @@ local function TalentText(t)
                     local fs = _G["HRAScanTooltipTextLeft" .. idx]
                     local tx = fs and fs:GetText()
                     if type(tx) == "string" and not Secret(tx) then
-                        if tx:lower():find("^next rank") then break end
+                        if IsNextRankLine(tx) then break end
                         parts[#parts + 1] = Clean(tx)
                     end
                 end
@@ -705,6 +1094,10 @@ function HRA:GetTalentMods(talents)
         -- fallback entry, trust the fallback (it multiplies by your rank) instead.
         if text ~= "" and (fromTooltip or (t.maxRank or 1) <= 1 or not fb) then
             found = ns.ParseTalentText(text, mods, src)
+            if not found and not ns.IS_ENGLISH then
+                if not self.intlNames then self:BuildEntries() end
+                found = ns.ParseTalentTextIntl(text, mods, src, self.intlNames or {})
+            end
         end
         if not found and fb then
             local mult = fb.perRank and rank or 1
@@ -732,18 +1125,50 @@ ns.HOT_IDS = {}
 for _, defs in pairs(ns.SPELLS) do
     for i, def in ipairs(defs) do
         def.order = i
-        def.lname = LowerName(def.name)
+        def.ename = LowerName(def.name)     -- English (Data.lua, TALENT_FALLBACK)
+        def.lname = def.ename               -- replaced by the game's own name in BuildEntries
         if def.hot then for _, r in ipairs(def.ranks) do ns.HOT_IDS[r[1]] = true end end
     end
 end
 
 local autoDefs = {}
 
+-- Uses the name the game reports for a spell's rank IDs (most common one wins), so
+-- spells are matched and shown in the client's language. English stays as fallback.
+local function LocalizeDef(def)
+    local counts, best, bestN = {}, nil, 0
+    for _, r in ipairs(def.ranks) do
+        local ids = type(r[1]) == "table" and r[1] or { r[1] }
+        for _, id in ipairs(ids) do
+            local nm = id and SpellName(id)
+            if nm and nm ~= "" then
+                local k = LowerName(nm)
+                counts[k] = (counts[k] or 0) + 1
+                if counts[k] > bestN then best, bestN = nm, counts[k] end
+            end
+        end
+    end
+    if best then
+        def.displayName, def.lname = best, LowerName(best)
+    else
+        def.displayName, def.lname = def.name, def.ename
+    end
+end
+
 function HRA:BuildEntries()
     local class = PlayerClass()
     local defs = ns.SPELLS[class] or {}
     local byName = {}
-    for _, def in ipairs(defs) do byName[def.lname] = def end
+    local names = {}
+    for _, def in ipairs(defs) do
+        LocalizeDef(def)
+        byName[def.lname] = def
+        byName[def.ename] = byName[def.ename] or def
+        names[#names + 1] = def.lname
+    end
+    -- Spell names to look for in talent text (longest first, so "greater heal" wins over "heal")
+    table.sort(names, function(a, b) return #a > #b end)
+    self.intlNames = names
 
     local entries, seen = {}, {}
     local function add(e)
@@ -762,7 +1187,7 @@ function HRA:BuildEntries()
                 local pick
                 for _, cand in ipairs(id) do
                     local cn = SpellName(cand)
-                    if cn and LowerName(cn) == def.lname and ns.ParseHeal(SpellDesc(cand), false) then
+                    if cn and LowerName(cn) == def.lname and ns.ParseHealAny(SpellDesc(cand), def) then
                         pick = cand
                         break
                     end
@@ -789,7 +1214,9 @@ function HRA:BuildEntries()
             local r = def.ranks[rank]
             add({ id = id, def = def, rank = rank, level = LearnLevel(id, r and r[2]),
                   baseCast = r and r[3], known = true })
-        elseif not ns.AUTO_BLACKLIST[lname] then
+        elseif ns.IS_ENGLISH and not ns.AUTO_BLACKLIST[lname] then
+            -- Unknown heals are only auto-detected on English clients: the check that a
+            -- spell is a heal (and the blacklist) relies on English wording.
             local p = ns.ParseHeal(SpellDesc(id), true)
             if p and ManaCost(id) > 0 then
                 local ad = autoDefs[lname]
@@ -843,8 +1270,8 @@ end
 -- Tooltips round to whole numbers, hence the tolerance.
 local function PlausibleSlope(slope, dsp, expected)
     local tol = 2 / dsp
-    if slope < -tol then return false, "the heal went down as healing power went up" end
-    if slope > math.max(1.6, (expected or 0) * 2.5) then return false, "the heal rose impossibly fast (a buff?)" end
+    if slope < -tol then return false, "down" end
+    if slope > math.max(1.6, (expected or 0) * 2.5) then return false, "fast" end
     return true
 end
 
@@ -892,23 +1319,25 @@ end
 -- Why a rank has no measurement yet (for its row tooltip).
 function HRA:SampleStatus(id)
     local s = CDB.samples and CDB.samples[id]
-    if not s then return "no readings yet" end
+    if not s then return L["no readings yet"] end
     local txt
     if s.hi[1] - s.lo[1] < 20 then
-        txt = ("read at %d healing power so far; change it by 20+ and Refresh"):format(s.lo[1])
+        txt = (L["read at %d healing power so far; change it by 20+ and Refresh"]):format(s.lo[1])
     else
-        txt = ("read at %d and %d healing power"):format(s.lo[1], s.hi[1])
+        txt = (L["read at %d and %d healing power"]):format(s.lo[1], s.hi[1])
     end
-    if s.note then txt = txt .. " (last reading ignored: " .. s.note .. ")" end
+    local NOTES = { down = L["the heal went down as healing power went up"],
+                    fast = L["the heal rose impossibly fast (a buff?)"] }
+    if s.note then txt = txt .. (L[" (last reading ignored: %s)"]):format(NOTES[s.note] or tostring(s.note)) end
     return txt
 end
 
 function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     local def  = e.def
     local desc = SpellDesc(e.id)
-    local row  = { e = e, id = e.id, name = def.name, rank = e.rank, level = e.level,
+    local row  = { e = e, id = e.id, name = def.displayName or def.name, rank = e.rank, level = e.level,
                    known = e.known, desc = desc }
-    local p = ns.ParseHeal(desc, false)
+    local p = ns.ParseHealAny(desc, def)
     if not p then row.pending = true; return row end
     row.parsed = p
 
@@ -921,11 +1350,11 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
         if e.baseCast and castNow > 0 and math.abs(castNow - e.baseCast) < 0.02 then
             cast = math.max(0, castNow - cm.amount)
             row.castAdjusted = true
-            row.castNote = ("-%ss from %s (applied by addon)"):format(FmtSec(cm.amount), srcs)
+            row.castNote = (L["-%ss from %s (applied by addon)"]):format(FmtSec(cm.amount), srcs)
         elseif e.baseCast and castNow < e.baseCast - 0.02 then
-            row.castNote = ("%s already included in client cast time"):format(srcs)
+            row.castNote = (L["%s already included in client cast time"]):format(srcs)
         else
-            row.castNote = ("%s detected; client cast time used"):format(srcs)
+            row.castNote = (L["%s detected; client cast time used"]):format(srcs)
         end
     end
 
@@ -940,11 +1369,11 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
             local srcs = table.concat(dm.sources, ", ")
             if def.baseDur and math.abs(ttDur - def.baseDur) < 0.05 then
                 effDur, durSrc = ttDur + dm.amount, "talent"
-                row.durNote = ("+%ss from %s (applied by addon)"):format(FmtSec(dm.amount), srcs)
+                row.durNote = (L["+%ss from %s (applied by addon)"]):format(FmtSec(dm.amount), srcs)
             elseif def.baseDur and ttDur > def.baseDur then
-                row.durNote = ("%s already included in tooltip"):format(srcs)
+                row.durNote = (L["%s already included in tooltip"]):format(srcs)
             else
-                row.durNote = ("%s detected; cast once to verify"):format(srcs)
+                row.durNote = (L["%s detected; cast once to verify"]):format(srcs)
             end
         end
         local ob = CDB.observed[e.id]
@@ -1121,7 +1550,7 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     --   cost - crit chance x proc chance x refund % x base cost.
     -- "Base cost" is the cost before cost-reduction talents. Counted with the Crit option,
     -- because without crits there is no refund. Shields never crit, so never refund.
-    local refund = mods.refund and mods.refund[def.lname]
+    local refund = mods.refund and (mods.refund[def.lname] or mods.refund[def.ename])
     local refundAmt, baseCost = 0, clientCost
     if costPct > 0 and costPct < 100 then baseCost = clientCost / (1 - costPct / 100) end
     if partner then mana = clientCost + partner.cost end
@@ -1182,12 +1611,12 @@ function HRA:ComputeRows()
     self.ctx = { school = school, partners = {} }
     -- Spells another row depends on (Light's Vigil -> Holy Shock): highest known rank
     local needed = {}
-    for _, e in ipairs(entries) do if e.def.combo then needed[e.def.combo] = true end end
+    for _, e in ipairs(entries) do if e.def.combo then needed[e.def.combo] = true end end   -- English names
     for _, e in ipairs(entries) do
-        if needed[e.def.lname] and e.known then
-            local p = self.ctx.partners[e.def.lname]
+        if e.def.ename and needed[e.def.ename] and e.known then
+            local p = self.ctx.partners[e.def.ename]
             if not p or (e.rank or 0) > p.rank then
-                self.ctx.partners[e.def.lname] = { id = e.id, rank = e.rank or 0, name = e.def.name,
+                self.ctx.partners[e.def.ename] = { id = e.id, rank = e.rank or 0, name = e.def.displayName or e.def.name,
                     cost = ManaCost(e.id), cast = CastMs(e.id) / 1000 }
             end
         end
@@ -1255,7 +1684,9 @@ function HRA:ComputeRows()
         self.ctx.record = false
     end
     self.lastMods = mods
-    return rows, { level = level, class = class, bonus = bonus, crit = critPct, critTalent = critTalent, school = school }
+    local className = Usable((UnitClass("player")), "string", nil) or class
+    return rows, { level = level, class = class, className = className, bonus = bonus, crit = critPct,
+                   critTalent = critTalent, school = school }
 end
 
 -- ============================================================
@@ -1283,24 +1714,28 @@ local C = {
 }
 
 local COLS = {
-    { key = "name",  label = "Spell",    w = 150, justify = "LEFT",   sort = "spell" },
-    { key = "rank",  label = "Rank",     w = 36,  justify = "CENTER" },
-    { key = "level", label = "Lvl",      w = 30,  justify = "CENTER",
-      tip = "Level the rank is learned at." },
-    { key = "coef",  label = "Coef",     w = 50,  justify = "RIGHT",  sort = "coef",
-      tip = "Healing power coefficient: extra healing per point of healing power, for one cast on one target. Measured from your tooltips; ~ = estimate until measured." },
-    { key = "base",  label = "Base",     w = 50,  justify = "RIGHT",  sort = "baseHeal",
-      tip = "Base heal: what one cast heals on one target with 0 healing power (no crit). ~ = estimate until measured." },
-    { key = "cast",  label = "Cast",     w = 50,  justify = "RIGHT" },
-    { key = "dur",   label = "HoT",      w = 40,  justify = "RIGHT" },
-    { key = "mana",  label = "Mana",     w = 48,  justify = "RIGHT",  sort = "mana" },
-    { key = "crit",  label = "Crit",     w = 46,  justify = "RIGHT" },
-    { key = "heal",  label = "Avg Heal", w = 66,  justify = "RIGHT",  sort = "total",
-      tip = "Average heal of one cast with your healing power and crit (group heals: all targets)." },
-    { key = "hps",   label = "HPS",      w = 56,  justify = "RIGHT",  sort = "hps",
-      tip = "Healing per second. Coloured red (lowest) to green (highest) within each spell." },
-    { key = "hpm",   label = "HPM",      w = 52,  justify = "RIGHT",  sort = "hpm",
-      tip = "Healing per mana. Coloured red (lowest) to green (highest) within each spell." },
+    { key = "name",  label = L["Spell"],    w = 150, justify = "LEFT",   sort = "spell" },
+    { key = "rank",  label = L["Rank"],     w = 36,  justify = "CENTER" },
+    { key = "level", label = L["Lvl"],    w = 30,  justify = "CENTER",
+      tip = L["Level the rank is learned at."] },
+    { key = "coef",  label = L["Coef"],   w = 50,  justify = "RIGHT",  sort = "coef",
+      tip = L["Healing power coefficient: extra healing per point of healing power, for one cast on one target. Measured from your tooltips; ~ = estimate until measured."] },
+    { key = "base",  label = L["Base"],   w = 50,  justify = "RIGHT",  sort = "baseHeal",
+      tip = L["Base heal: what one cast heals on one target with 0 healing power (no crit). ~ = estimate until measured."] },
+    { key = "cast",  label = L["Cast"],   w = 50,  justify = "RIGHT",
+      tip = L["Cast time. Inst = instant, ch = channelled."] },
+    { key = "dur",   label = L["HoT"],    w = 40,  justify = "RIGHT",
+      tip = L["How long the heal over time lasts."] },
+    { key = "mana",  label = L["Mana"],   w = 48,  justify = "RIGHT",  sort = "mana",
+      tip = L["Mana cost (average per cast if a talent refunds mana)."] },
+    { key = "crit",  label = L["Crit"],   w = 46,  justify = "RIGHT",
+      tip = L["Your crit chance with this spell, talents included."] },
+    { key = "heal",  label = L["Avg Heal"], w = 66, justify = "RIGHT", sort = "total",
+      tip = L["Average heal of one cast with your healing power and crit (group heals: all targets)."] },
+    { key = "hps",   label = L["HPS"],    w = 56,  justify = "RIGHT",  sort = "hps",
+      tip = L["Healing per second. Coloured red (lowest) to green (highest) within each spell."] },
+    { key = "hpm",   label = L["HPM"],    w = 52,  justify = "RIGHT",  sort = "hpm",
+      tip = L["Healing per mana. Coloured red (lowest) to green (highest) within each spell."] },
 }
 do
     local x = 6
@@ -1331,32 +1766,35 @@ local function RowOnEnter(self)
     if not r then return end
     local GT = GameTooltip
     GT:SetOwner(self, "ANCHOR_RIGHT")
-    GT:AddLine(("%s%s"):format(r.name, (r.rank and r.rank > 0) and (" (Rank " .. r.rank .. ")") or ""), 1, 0.82, 0)
-    if not r.known then GT:AddLine("Not trained yet — visit your class trainer", 1, 0.4, 0.4) end
+    GT:AddLine(("%s%s"):format(r.name, (r.rank and r.rank > 0) and (L[" (Rank %d)"]):format(r.rank) or ""), 1, 0.82, 0)
+    if not r.known then GT:AddLine(L["Not trained yet - visit your class trainer"], 1, 0.4, 0.4) end
     if r.desc and r.desc ~= "" then GT:AddLine(r.desc, 0.85, 0.85, 0.85, true) end
     if r.pending then
-        GT:AddLine("Spell data still loading or tooltip not understood.", 1, 0.5, 0.5, true)
+        GT:AddLine(L["Spell data still loading or tooltip not understood."], 1, 0.5, 0.5, true)
         GT:Show()
         return
     end
     GT:AddLine(" ")
     if r.combo then
         if r.partner then
-            GT:AddDoubleLine("Combo:", ("%s + %s (Rank %d)"):format(r.name, r.partner.name, r.partner.rank),
+            GT:AddDoubleLine(L["Combo:"], ("%s + %s%s"):format(r.name, r.partner.name, (L[" (Rank %d)"]):format(r.partner.rank)),
                 0.8, 0.8, 0.8, 1, 1, 1)
-            GT:AddLine(("  cast %s, then %s on the same target: the Holy Shock heals the target and their party. "
-                .. "Mana and time include both casts (%s + %s mana, 2 global cooldowns)."):format(
+            GT:AddLine("  " .. (L["cast %s, then %s on the same target: it heals the target and their party. Mana and time include both casts (%s + %s mana, 2 global cooldowns)."]):format(
                 r.name, r.partner.name, FmtInt(r.clientCost), FmtInt(r.partner.cost)), 0.6, 0.6, 0.6, true)
         else
-            GT:AddLine("  needs Holy Shock to heal: learn it to see this combo's mana and time", 1, 0.5, 0.3, true)
+            local partnerName = "Holy Shock"
+            for _, d in pairs(ns.SPELLS.PALADIN or {}) do
+                if d.ename == r.combo then partnerName = d.displayName or d.name end
+            end
+            GT:AddLine("  " .. (L["needs %s to heal: learn it to see this combo's mana and time"]):format(partnerName), 1, 0.5, 0.3, true)
         end
     end
     if r.partner then
-        GT:AddDoubleLine("Cast time:", ("%ss  (two instant casts)"):format(FmtSec(r.time)), 0.8, 0.8, 0.8, 1, 1, 1)
+        GT:AddDoubleLine(L["Cast time:"], (L["%ss  (two instant casts)"]):format(FmtSec(r.time)), 0.8, 0.8, 0.8, 1, 1, 1)
     elseif r.channel then
-        GT:AddDoubleLine("Channel:", FmtSec(r.time) .. "s", 0.8, 0.8, 0.8, 1, 1, 1)
+        GT:AddDoubleLine(L["Channel:"], FmtSec(r.time) .. "s", 0.8, 0.8, 0.8, 1, 1, 1)
     else
-        GT:AddDoubleLine("Cast time:", r.cast > 0 and (FmtSec(r.cast) .. "s") or "Instant (1.5s GCD)", 0.8, 0.8, 0.8, 1, 1, 1)
+        GT:AddDoubleLine(L["Cast time:"], r.cast > 0 and (FmtSec(r.cast) .. "s") or L["Instant (1.5s GCD)"], 0.8, 0.8, 0.8, 1, 1, 1)
     end
     if r.castNote then GT:AddLine("  " .. r.castNote, 1, 0.9, 0.3, true) end
     if r.direct > 0 then
@@ -1364,125 +1802,128 @@ local function RowOnEnter(self)
         if r.bolts then
             local p2 = r.parsed
             local bolt = (p2.boltMin == p2.boltMax) and tostring(p2.boltMin) or ("%d - %d"):format(p2.boltMin, p2.boltMax)
-            GT:AddDoubleLine("Bolts (tooltip):", ("%d x %s = %s"):format(r.bolts, bolt, FmtInt(r.direct)), 0.8, 0.8, 0.8, 1, 1, 1)
-            GT:AddLine("  each bolt can crit; the channel can be cut short by moving", 0.6, 0.6, 0.6, true)
+            GT:AddDoubleLine(L["Bolts (tooltip):"], ("%d x %s = %s"):format(r.bolts, bolt, FmtInt(r.direct)), 0.8, 0.8, 0.8, 1, 1, 1)
+            GT:AddLine("  " .. L["each bolt can crit; the channel can be cut short by moving"], 0.6, 0.6, 0.6, true)
         elseif r.absorb then
-            GT:AddDoubleLine("Absorb (tooltip):", FmtInt(r.direct), 0.8, 0.8, 0.8, 1, 1, 1)
-            GT:AddLine("  a damage shield, not a heal: it never crits or overheals,", 0.6, 0.6, 0.6, true)
-            GT:AddLine("  but only counts if the target takes that much damage", 0.6, 0.6, 0.6, true)
-            GT:AddLine("  Weakened Soul: same target can't be shielded again for 15 sec", 0.6, 0.6, 0.6, true)
+            GT:AddDoubleLine(L["Absorb (tooltip):"], FmtInt(r.direct), 0.8, 0.8, 0.8, 1, 1, 1)
+            GT:AddLine("  " .. L["a damage shield, not a heal: it never crits or overheals, but only counts if the target takes that much damage"], 0.6, 0.6, 0.6, true)
+            GT:AddLine("  " .. L["Weakened Soul: same target can't be shielded again for 15 sec"], 0.6, 0.6, 0.6, true)
         else
-            GT:AddDoubleLine("Direct (tooltip):", ("%d - %d  (avg %s)"):format(p.min, p.max, FmtInt(r.direct)), 0.8, 0.8, 0.8, 1, 1, 1)
+            GT:AddDoubleLine(L["Direct (tooltip):"], (L["%d - %d  (avg %s)"]):format(p.min, p.max, FmtInt(r.direct)), 0.8, 0.8, 0.8, 1, 1, 1)
         end
     end
     if r.hot > 0 then
-        local label = r.channel and "Channel heal:" or (r.totem and "Totem heal:" or "HoT:")
-        GT:AddDoubleLine(label, ("%s over %ss"):format(FmtInt(r.hot), FmtSec(r.effDur or r.ttDur or 0)), 0.8, 0.8, 0.8, 1, 1, 1)
+        local label = r.channel and L["Channel heal:"] or (r.totem and L["Totem heal:"] or L["HoT:"])
+        GT:AddDoubleLine(label, (L["%s over %ss"]):format(FmtInt(r.hot), FmtSec(r.effDur or r.ttDur or 0)), 0.8, 0.8, 0.8, 1, 1, 1)
         if r.ttDur and r.effDur and math.abs(r.effDur - r.ttDur) > 0.05 then
-            GT:AddLine(("  tooltip says %ss; using %ss (%s)"):format(FmtSec(r.ttDur), FmtSec(r.effDur), r.durSrc), 1, 0.9, 0.3, true)
+            local DUR_SRC = { tooltip = L["tooltip"], talent = L["talent"], observed = L["your own aura"] }
+            GT:AddLine("  " .. (L["tooltip says %ss; using %ss (%s)"]):format(FmtSec(r.ttDur), FmtSec(r.effDur),
+                DUR_SRC[r.durSrc] or tostring(r.durSrc)), 1, 0.9, 0.3, true)
         elseif r.durSrc == "observed" then
-            GT:AddLine("  duration confirmed from your own aura", 0.4, 1, 0.4)
+            GT:AddLine("  " .. L["duration confirmed from your own aura"], 0.4, 1, 0.4)
         elseif not r.channel and not r.totem then
-            GT:AddLine("  duration from tooltip (cast it once to confirm)", 0.6, 0.6, 0.6)
+            GT:AddLine("  " .. L["duration from tooltip (cast it once to confirm)"], 0.6, 0.6, 0.6)
         end
         if r.durNote then GT:AddLine("  " .. r.durNote, 1, 0.9, 0.3, true) end
         if r.effDur and r.effDur > 0 then
-            GT:AddDoubleLine("  HoT rate:", ("%.1f per sec"):format(r.hotAvg / r.effDur), 0.6, 0.6, 0.6, 0.8, 0.8, 0.8)
+            GT:AddDoubleLine("  " .. L["HoT rate:"], (L["%.1f per sec"]):format(r.hotAvg / r.effDur), 0.6, 0.6, 0.6, 0.8, 0.8, 0.8)
         end
     end
     do
         local measured = r.shareMeasured
-        GT:AddDoubleLine("Coefficient:", ("%s%.3f  (%s)"):format(measured and "" or "~", r.coef or 0,
-            measured and "measured" or "estimate"), 0.8, 0.8, 0.8, measured and 0.4 or 1, 1, measured and 0.4 or 1)
-        GT:AddDoubleLine("Base heal:", ("%s%s  at 0 healing power"):format(measured and "" or "~", FmtInt(r.baseHeal or 0)),
+        GT:AddDoubleLine(L["Coefficient:"], ("%s%.3f  (%s)"):format(measured and "" or "~", r.coef or 0,
+            measured and L["measured"] or L["estimate"]), 0.8, 0.8, 0.8, measured and 0.4 or 1, 1, measured and 0.4 or 1)
+        GT:AddDoubleLine(L["Base heal:"], ("%s" .. L["%s  at 0 healing power"]):format(measured and "" or "~", FmtInt(r.baseHeal or 0)),
             0.8, 0.8, 0.8, 1, 1, 1)
-        GT:AddDoubleLine("From healing power:", ("+%s  (%d x %.3f)"):format(FmtInt((r.coef or 0) * (r.spellHealing or 0)),
+        GT:AddDoubleLine(L["From healing power:"], ("+%s  (%d x %.3f)"):format(FmtInt((r.coef or 0) * (r.spellHealing or 0)),
             r.spellHealing or 0, r.coef or 0), 0.8, 0.8, 0.8, 0.6, 1, 0.6)
         if measured then
-            GT:AddLine(("  measured from your tooltips at %d and %d healing power"):format(r.slopeLo, r.slopeHi), 0.6, 0.6, 0.6)
+            GT:AddLine("  " .. (L["measured from your tooltips at %d and %d healing power"]):format(r.slopeLo, r.slopeHi), 0.6, 0.6, 0.6)
         else
             GT:AddLine("  " .. HRA:SampleStatus(r.id), 0.6, 0.6, 0.6, true)
         end
         if r.tf and r.tf > 1 then
-            GT:AddLine("  coefficient and base heal are per target", 0.6, 0.6, 0.6)
+            GT:AddLine("  " .. L["coefficient and base heal are per target"], 0.6, 0.6, 0.6)
         end
         if r.mult and r.mult > 1.0001 then
-            GT:AddLine(("  includes +%s%% healing from talents"):format(FmtSec((r.mult - 1) * 100)), 0.6, 0.6, 0.6)
+            GT:AddLine("  " .. (L["includes +%s%% healing from talents"]):format(FmtSec((r.mult - 1) * 100)), 0.6, 0.6, 0.6)
         end
         if r.level and r.level > 0 then
             local fadeStart = r.level + ns.DOWNRANK_GRACE + 1
             local gone = r.level + ns.DOWNRANK_GRACE + math.ceil(1 / ns.DOWNRANK_PER_LVL)
             local keeps = math.floor((r.bonusShare or 1) * 100 + 0.5)
             if r.playerLevel >= gone then
-                GT:AddLine(("  downranking: gets no healing power since level %d"):format(gone), 1, 0.4, 0.3)
+                GT:AddLine("  " .. (L["downranking: gets no healing power since level %d"]):format(gone), 1, 0.4, 0.3)
             elseif r.playerLevel >= fadeStart then
-                GT:AddLine(("  downranking: keeps %d%% of its full coefficient (-5%% per level since %d, none at %d)"):format(
+                GT:AddLine("  " .. (L["downranking: keeps %d%% of its full coefficient (-5%% per level since %d, none at %d)"]):format(
                     keeps, fadeStart, gone), 1, 0.6, 0.3, true)
             else
-                GT:AddLine(("  full coefficient until level %d, then -5%% per level"):format(fadeStart - 1), 0.6, 0.6, 0.6)
+                GT:AddLine("  " .. (L["full coefficient until level %d, then -5%% per level"]):format(fadeStart - 1), 0.6, 0.6, 0.6)
             end
         end
     end
     if DB.crit and r.canCrit then
-        local where = (r.direct > 0 and r.hot > 0) and "heal and every tick"
-            or (r.hot > 0 and "every tick") or (r.bolts and "every bolt") or "the heal"
-        GT:AddDoubleLine("Crit:", ("%.1f%%  (x%.3f on %s)"):format(r.critTotal, r.critMult, where), 0.8, 0.8, 0.8, 1, 1, 1)
+        local where = (r.direct > 0 and r.hot > 0) and L["heal and every tick"]
+            or (r.hot > 0 and L["every tick"]) or (r.bolts and L["every bolt"]) or L["the heal"]
+        GT:AddDoubleLine(L["Crit:"], (L["%.1f%%  (x%.3f on %s)"]):format(r.critTotal, r.critMult, where), 0.8, 0.8, 0.8, 1, 1, 1)
         if r.critTal > 0 then
-            GT:AddLine(("  %.1f%% character sheet + %s%% talents (%s)"):format(r.critClient, FmtSec(r.critAdd), r.critSrc), 0.6, 0.6, 0.6, true)
+            GT:AddLine("  " .. (L["%.1f%% character sheet + %s%% talents (%s)"]):format(r.critClient, FmtSec(r.critAdd), r.critSrc), 0.6, 0.6, 0.6, true)
         else
-            GT:AddLine(("  %.1f%% character sheet, no crit talents for this spell"):format(r.critClient), 0.6, 0.6, 0.6, true)
+            GT:AddLine("  " .. (L["%.1f%% character sheet, no crit talents for this spell"]):format(r.critClient), 0.6, 0.6, 0.6, true)
         end
     end
 
     -- Talent healing % and mana cost
     if r.healPct > 0 then
-        local state = not r.healIncluded and "applied by addon (not in tooltip)"
-            or (r.healVerified and "in tooltip (verified)" or "assumed in tooltip")
-        GT:AddDoubleLine("Talent healing:", ("+%s%%  %s"):format(FmtSec(r.healPct), state), 0.8, 0.8, 0.8,
+        local state = not r.healIncluded and L["applied by addon (not in tooltip)"]
+            or (r.healVerified and L["in tooltip (verified)"] or L["assumed in tooltip"])
+        GT:AddDoubleLine(L["Talent healing:"], ("+%s%%  %s"):format(FmtSec(r.healPct), state), 0.8, 0.8, 0.8,
             1, r.healIncluded and 1 or 0.9, r.healIncluded and 1 or 0.3)
         GT:AddLine("  " .. r.healSrc, 0.6, 0.6, 0.6, true)
     end
     if r.refund then
         local rf = r.refund
         if r.refundAmt > 0 then
-            GT:AddDoubleLine("Mana back on crit:", ("-%.1f per cast on average"):format(r.refundAmt), 0.8, 0.8, 0.8, 1, 0.9, 0.3)
+            GT:AddDoubleLine(L["Mana back on crit:"], (L["-%.1f per cast on average"]):format(r.refundAmt), 0.8, 0.8, 0.8, 1, 0.9, 0.3)
             local multi = (r.combo or (r.tf and r.tf > 1)) and r.factor > 1
             local critText = multi
-                and ("%.1f%% chance at least one of %s heals crits"):format((r.refundChance or 0) * 100, FmtSec(r.factor))
-                or ("%.1f%% crit"):format(r.critTotal)
-            GT:AddLine(("  %s x %s%% chance x %s%% of base cost %s, once per cast  (%s)"):format(critText,
+                and (L["%.1f%% chance at least one of %s heals crits"]):format((r.refundChance or 0) * 100, FmtSec(r.factor))
+                or (L["%.1f%% crit"]):format(r.critTotal)
+            GT:AddLine("  " .. (L["%s x %s%% chance x %s%% of base cost %s, once per cast  (%s)"]):format(critText,
                 FmtSec(rf.chance), FmtSec(rf.pct), FmtInt(r.baseCost), table.concat(rf.sources, ", ")), 0.6, 0.6, 0.6, true)
-            GT:AddLine(("  game cost %s, average cost %s"):format(FmtInt(r.clientCost + (r.partner and r.partner.cost or 0)),
+            GT:AddLine("  " .. (L["game cost %s, average cost %s"]):format(FmtInt(r.clientCost + (r.partner and r.partner.cost or 0)),
                 FmtInt(r.mana)), 0.6, 0.6, 0.6)
         elseif not DB.crit then
-            GT:AddLine(("  %s not counted (Crit option off)"):format(table.concat(rf.sources, ", ")), 0.6, 0.6, 0.6)
+            GT:AddLine("  " .. (L["%s not counted (Crit option off)"]):format(table.concat(rf.sources, ", ")), 0.6, 0.6, 0.6)
         end
     end
     if r.costPct > 0 then
-        GT:AddDoubleLine("Talent mana cost:", ("-%s%%"):format(FmtSec(r.costPct)), 0.8, 0.8, 0.8, 1, 1, 1)
-        GT:AddLine(("  already in the game's mana cost  (%s)"):format(r.costSrc), 0.6, 0.6, 0.6, true)
+        GT:AddDoubleLine(L["Talent mana cost:"], ("-%s%%"):format(FmtSec(r.costPct)), 0.8, 0.8, 0.8, 1, 1, 1)
+        GT:AddLine("  " .. (L["already in the game's mana cost  (%s)"]):format(r.costSrc), 0.6, 0.6, 0.6, true)
     end
+    -- The talent's own name as the game shows it (e.g. "Divine Aegis 3" -> "Divine Aegis")
+    local aegisName = ((r.aegisSrc or ""):match("^([^,]-) %d") or "Divine Aegis"):gsub("%*$", "")
     if r.aegisPct and r.aegisPct > 0 and r.direct > 0 and not r.absorb then
         if DB.crit then
-            GT:AddDoubleLine("Divine Aegis:", ("+%s absorb  (%s%% of crits)"):format(FmtSec(math.floor(r.aegis * 10 + 0.5) / 10), FmtSec(r.aegisPct)),
+            GT:AddDoubleLine(aegisName .. ":", (L["+%s absorb  (%s%% of crits)"]):format(FmtSec(math.floor(r.aegis * 10 + 0.5) / 10), FmtSec(r.aegisPct)),
                 0.8, 0.8, 0.8, 0.6, 1, 0.6)
-            GT:AddLine(("  average shield per cast: crit chance x crit heal x %s%%  (%s)"):format(FmtSec(r.aegisPct), r.aegisSrc or ""), 0.6, 0.6, 0.6, true)
+            GT:AddLine("  " .. (L["average shield per cast: crit chance x crit heal x %s%%  (%s)"]):format(FmtSec(r.aegisPct), r.aegisSrc or ""), 0.6, 0.6, 0.6, true)
         else
-            GT:AddLine("  Divine Aegis not counted (Crit option off)", 0.6, 0.6, 0.6)
+            GT:AddLine("  " .. (L["%s not counted (Crit option off)"]):format(aegisName), 0.6, 0.6, 0.6)
         end
     end
     if r.cooldown then
-        GT:AddDoubleLine("Cooldown:", ("%ss"):format(FmtSec(r.cooldown)), 0.8, 0.8, 0.8, 1, 1, 1)
+        GT:AddDoubleLine(L["Cooldown:"], ("%ss"):format(FmtSec(r.cooldown)), 0.8, 0.8, 0.8, 1, 1, 1)
     end
     if r.tf > 1 then
-        GT:AddDoubleLine("Targets:", DB.group and ("x%s (group heals on)"):format(FmtSec(r.tf)) or "1 (group heals off)", 0.8, 0.8, 0.8, 1, 1, 1)
+        GT:AddDoubleLine(L["Targets:"], DB.group and (L["x%s (group heals on)"]):format(FmtSec(r.tf)) or L["1 (group heals off)"], 0.8, 0.8, 0.8, 1, 1, 1)
     end
     GT:AddLine(" ")
-    GT:AddDoubleLine(r.absorb and "Average absorb:" or "Average heal:", FmtInt(r.total), 1, 0.82, 0, 1, 1, 1)
-    GT:AddDoubleLine("Mana:", FmtInt(r.mana), 1, 0.82, 0, 1, 1, 1)
-    GT:AddDoubleLine("HPS:", r.hps and ("%.1f  (over %ss)"):format(r.hps, FmtSec(r.time)) or "-", 1, 0.82, 0, 1, 1, 1)
-    GT:AddDoubleLine("HPM:", r.hpm and ("%.2f"):format(r.hpm) or "-", 1, 0.82, 0, 1, 1, 1)
-    GT:AddLine(("Spell ID %d"):format(r.id), 0.4, 0.4, 0.4)
+    GT:AddDoubleLine(r.absorb and L["Average absorb:"] or L["Average heal:"], FmtInt(r.total), 1, 0.82, 0, 1, 1, 1)
+    GT:AddDoubleLine(L["Mana:"], FmtInt(r.mana), 1, 0.82, 0, 1, 1, 1)
+    GT:AddDoubleLine(L["HPS:"], r.hps and (L["%.1f  (over %ss)"]):format(r.hps, FmtSec(r.time)) or "-", 1, 0.82, 0, 1, 1, 1)
+    GT:AddDoubleLine(L["HPM:"], r.hpm and ("%.2f"):format(r.hpm) or "-", 1, 0.82, 0, 1, 1, 1)
+    GT:AddLine((L["Spell ID %d"]):format(r.id), 0.4, 0.4, 0.4)
     GT:Show()
 end
 
@@ -1517,11 +1958,11 @@ local function GetRow(i)
 end
 
 local OPTION_TIPS = {
-    crit = "Include the average value of critical heals. In WoW Forever heals over time can crit too (every tick). Shields don't crit.",
-    group = "Multiply group heals (Prayer of Healing, Chain Heal, Tranquility, ...) by the number of targets they hit.",
-    untrained = "Also list ranks you could train at your level but haven't yet (shown in grey).",
-    hotByDuration = "HoT HPS = total heal / HoT duration (healing per second on the target) instead of total heal / time spent casting.",
-    highestOnly = "Only show the highest rank you know of each spell (plus higher ranks you could train, if Untrained ranks is ticked). HPS and HPM colours then compare the spells with each other.",
+    crit = L["Include the average value of critical heals. In WoW Forever heals over time can crit too (every tick). Shields don't crit."],
+    group = L["Multiply group heals (Prayer of Healing, Chain Heal, Tranquility, ...) by the number of targets they hit."],
+    untrained = L["Also list ranks you could train at your level but haven't yet (shown in grey)."],
+    hotByDuration = L["HoT HPS = total heal / HoT duration (healing per second on the target) instead of total heal / time spent casting."],
+    highestOnly = L["Only show the highest rank you know of each spell (plus higher ranks you could train, if Untrained ranks is ticked). HPS and HPM colours then compare the spells with each other."],
 }
 
 -- Draws a rectangular border of the given thickness, `inset` px inside the frame edge
@@ -1618,7 +2059,7 @@ local function MakeFrame()
                 GameTooltip:AddLine(col.label, 1, 0.82, 0)
                 if col.tip then GameTooltip:AddLine(col.tip, 1, 1, 1, true) end
                 if col.sort then
-                    GameTooltip:AddLine(col.sort == "spell" and "Click to sort by spell & rank" or "Click to sort",
+                    GameTooltip:AddLine(col.sort == "spell" and L["Click to sort by spell & rank"] or L["Click to sort"],
                         0.6, 0.6, 0.6)
                 end
                 GameTooltip:Show()
@@ -1659,16 +2100,17 @@ local function MakeFrame()
     f.legend:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", -24, 78)
     f.legend:SetJustifyH("LEFT")
     f.legend:SetTextColor(C.legend[1], C.legend[2], C.legend[3])
-    f.legend:SetText("Cast / HoT / Crit colour:  |cffe6d6aenormal|r = from game client,  "
-        .. "|cffffe64dyellow|r = talent applied by addon,  "
-        .. "|cff66ff66green|r = confirmed by your own cast.   Coef / Base: ~ = estimate until measured.   Hover a row for details.")
+    f.legend:SetText(L["Cast / HoT / Mana / Crit colour:"] .. "  |cffe6d6ae" .. L["normal"] .. "|r = " .. L["from game client"]
+        .. ",  |cffffe64d" .. L["yellow"] .. "|r = " .. L["talent applied by addon"]
+        .. ",  |cff66ff66" .. L["green"] .. "|r = " .. L["confirmed by your own cast"] .. ".   "
+        .. L["Coef / Base: ~ = estimate until measured."] .. "   " .. L["Hover a row for details."])
 
     -- Options
     local x = SCROLL_LEFT
     local opts = {
-        { "crit", "Crit" }, { "group", "Group heals" },
-        { "untrained", "Untrained ranks" }, { "hotByDuration", "HoT HPS by duration" },
-        { "highestOnly", "Highest rank only" },
+        { "crit", L["Crit"] }, { "group", L["Group heals"] },
+        { "untrained", L["Untrained ranks"] }, { "hotByDuration", L["HoT HPS by duration"] },
+        { "highestOnly", L["Highest rank only"] },
     }
     f.checks = {}
     for _, o in ipairs(opts) do
@@ -1695,7 +2137,7 @@ local function MakeFrame()
     local refresh = CreateFrame("Button", nil, f, "GameMenuButtonTemplate")
     refresh:SetSize(110, 26)
     refresh:SetPoint("BOTTOMRIGHT", -20, 14)
-    refresh:SetText("Refresh")
+    refresh:SetText(L["Refresh"])
     refresh:SetScript("OnClick", function() Safe(HRA.Refresh, HRA) end)
 
     -- HoT-duration learning only listens while the table is open
@@ -1712,7 +2154,7 @@ end
 local ErrFrame
 function HRA:ShowErrors()
     if #ERRORS == 0 then
-        print("|cff00ff96HealRankAdvisor:|r no errors caught this session.")
+        print(PREFIX .. L["no errors caught this session."])
         return
     end
     if not ErrFrame then
@@ -1737,13 +2179,13 @@ function HRA:ShowErrors()
 
         local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
         title:SetPoint("TOP", 0, -12)
-        title:SetText("Heal Rank Advisor — errors")
+        title:SetText("Heal Rank Advisor - " .. L["errors"])
         title:SetTextColor(1, 0.82, 0)
 
         local hint = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         hint:SetPoint("TOP", 0, -34)
         hint:SetTextColor(C.legend[1], C.legend[2], C.legend[3])
-        hint:SetText("Click in the box, press Ctrl+A to select everything, then Ctrl+C to copy.")
+        hint:SetText(L["Click in the box, press Ctrl+A to select everything, then Ctrl+C to copy."])
 
         local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT", -4, -4)
@@ -1769,7 +2211,7 @@ function HRA:ShowErrors()
         local clear = CreateFrame("Button", nil, f, "GameMenuButtonTemplate")
         clear:SetSize(110, 26)
         clear:SetPoint("BOTTOMRIGHT", -20, 14)
-        clear:SetText("Clear")
+        clear:SetText(L["Clear"])
         clear:SetScript("OnClick", function()
             wipe(ERRORS)
             errorNotified = false
@@ -1816,7 +2258,6 @@ local function SortRows(rows)
     end)
 end
 
-local CLASS_DISPLAY = { PRIEST = "Priest", DRUID = "Druid", PALADIN = "Paladin", SHAMAN = "Shaman" }
 local retries = 0
 
 -- Recalculates every row. Only runs when you open the table for the first time,
@@ -1882,9 +2323,9 @@ function HRA:Render()
         if not grouped or newGroup then
             nameText = r.name
             if r.tf and r.tf > 1 and DB.group then nameText = nameText .. ("  |cff9c8d70x%s|r"):format(FmtSec(r.tf)) end
-            if r.e.def.auto then nameText = nameText .. " |cff9c8d70(auto)|r" end
-            if r.e.def.absorb then nameText = nameText .. " |cff9c8d70(absorb)|r" end
-            if r.e.def.combo then nameText = nameText .. " |cff9c8d70(+Shock)|r" end
+            if r.e.def.auto then nameText = nameText .. " |cff9c8d70" .. L["(auto)"] .. "|r" end
+            if r.e.def.absorb then nameText = nameText .. " |cff9c8d70" .. L["(absorb)"] .. "|r" end
+            if r.e.def.combo then nameText = nameText .. " |cff9c8d70" .. L["(+Shock)"] .. "|r" end
         end
         set("name", nameText, COLOR.gold)
         set("rank", (r.rank and r.rank > 0) and tostring(r.rank) or "-")
@@ -1892,12 +2333,12 @@ function HRA:Render()
 
         if r.pending then
             set("coef", ""); set("base", ""); set("cast", ""); set("dur", ""); set("mana", ""); set("crit", ""); set("hps", ""); set("hpm", "")
-            set("heal", "loading...", COLOR.grey)
+            set("heal", L["loading..."], COLOR.grey)
         else
             local castText
-            if r.channel then castText = FmtSec(r.time) .. "s ch"
-            elseif r.partner then castText = "2 GCD"
-            elseif r.cast <= 0 then castText = "Inst"
+            if r.channel then castText = FmtSec(r.time) .. L["s ch"]
+            elseif r.partner then castText = L["2 GCD"]
+            elseif r.cast <= 0 then castText = L["Inst"]
             else castText = FmtSec(r.cast) .. "s" end
             set("cast", castText, r.castAdjusted and COLOR.yellow or nil)
 
@@ -1929,7 +2370,7 @@ function HRA:Render()
     f.child:SetHeight(math.max(-y + 6, 1))
 
     if #rows == 0 then
-        f.empty:SetText("No healing spells found for this character.")
+        f.empty:SetText(L["No healing spells found for this character."])
         f.empty:Show()
     else
         f.empty:Hide()
@@ -1937,17 +2378,19 @@ function HRA:Render()
 
     local critText = ("%.1f%%"):format(info.crit or 0)
     if (info.critTalent or 0) > 0 then
-        critText = ("%.1f%% |cff7d705a(%.1f%% + %s%% talents)|r"):format((info.crit or 0) + info.critTalent,
+        critText = ("%.1f%% |cff7d705a" .. L["(%.1f%% + %s%% talents)"] .. "|r"):format((info.crit or 0) + info.critTalent,
             info.crit or 0, FmtSec(info.critTalent))
     end
-    if not DB.crit then critText = critText .. " |cff7d705a(off)|r" end
-    f.info:SetText(("Level %d %s   |cff7d705a•|r   Healing power %s   |cff7d705a•|r   %s crit %s   |cff7d705a•|r   Updated %s"):format(
-        info.level or 0, CLASS_DISPLAY[info.class] or (info.class or "?"):lower(),
-        FmtInt(info.bonus),
-        ns.SCHOOL_NAME[info.school] or "Spell", critText, self.updatedAt or "-"))
+    if not DB.crit then critText = critText .. " |cff7d705a" .. L["(off)"] .. "|r" end
+    local SCHOOL = { [2] = L["Holy"], [4] = L["Nature"] }
+    local SEP = "   |cff7d705a•|r   "
+    f.info:SetText((L["Level %d %s"]):format(info.level or 0, info.className or "?")
+        .. SEP .. (L["Healing power %s"]):format(FmtInt(info.bonus))
+        .. SEP .. (L["%s crit %s"]):format(SCHOOL[info.school] or L["Spell"], critText)
+        .. SEP .. (L["Updated %s"]):format(self.updatedAt or "-"))
 
     if self.tooltipsStale then
-        f.info:SetText((f.info:GetText() or "") .. "   |cffffd100Tooltips haven't caught up with your gear yet - click Refresh again|r")
+        f.info:SetText((f.info:GetText() or "") .. "   |cffffd100" .. L["Tooltips haven't caught up with your gear yet - click Refresh again"] .. "|r")
     end
 
     f:Show()
@@ -1993,7 +2436,7 @@ local function RecordHotDuration(spellID, dur)
     CDB.observed[spellID] = { dur = rounded, sig = TalentSig() }
     if not prev or prev.dur ~= rounded then
         local sub = SpellSubtext(spellID)
-        print(("|cff00ff96HealRankAdvisor:|r %s%s lasts |cffffff00%ss|r (click Refresh to update the table)"):format(
+        print(PREFIX .. (L["%s%s lasts %ss (click Refresh to update the table)"]):format(
             SpellName(spellID) or "?", (sub and sub ~= "") and (" (" .. sub .. ")") or "", FmtSec(rounded)))
     end
 end
@@ -2041,11 +2484,11 @@ function HRA:SetupMinimapButton()
         OnTooltipShow = function(tt)
             if not tt or not tt.AddLine then return end
             tt:AddLine("Heal Rank Advisor", 1, 0.82, 0)
-            tt:AddLine(("|cffe6d6aeLeft-click|r  open / close the table"), 1, 1, 1)
-            tt:AddLine(("|cffe6d6aeRight-click|r  open and refresh"), 1, 1, 1)
-            tt:AddLine(("|cffe6d6aeDrag|r  move this button"), 1, 1, 1)
+            tt:AddLine("|cffe6d6ae" .. L["Left-click"] .. "|r  " .. L["open / close the table"], 1, 1, 1)
+            tt:AddLine("|cffe6d6ae" .. L["Right-click"] .. "|r  " .. L["open and refresh"], 1, 1, 1)
+            tt:AddLine("|cffe6d6ae" .. L["Drag"] .. "|r  " .. L["move this button"], 1, 1, 1)
             if HRA.updatedAt then
-                tt:AddLine(("Last calculated %s"):format(HRA.updatedAt), 0.6, 0.6, 0.6)
+                tt:AddLine((L["Last calculated %s"]):format(HRA.updatedAt), 0.6, 0.6, 0.6)
             end
         end,
     })
@@ -2068,8 +2511,8 @@ function HealRankAdvisor_OnAddonCompartmentEnter(_, menuButton)
     if not menuButton then return end
     GameTooltip:SetOwner(menuButton, "ANCHOR_LEFT")
     GameTooltip:AddLine("Heal Rank Advisor", 1, 0.82, 0)
-    GameTooltip:AddLine("|cffe6d6aeLeft-click|r  open / close the table", 1, 1, 1)
-    GameTooltip:AddLine("|cffe6d6aeRight-click|r  open and refresh", 1, 1, 1)
+    GameTooltip:AddLine("|cffe6d6ae" .. L["Left-click"] .. "|r  " .. L["open / close the table"], 1, 1, 1)
+    GameTooltip:AddLine("|cffe6d6ae" .. L["Right-click"] .. "|r  " .. L["open and refresh"], 1, 1, 1)
     GameTooltip:Show()
 end
 
@@ -2084,14 +2527,14 @@ end
 
 function HRA:ToggleMinimapButton()
     if not self.ldbIcon then
-        print("|cff00ff96HealRankAdvisor:|r the minimap button library isn't loaded.")
+        print(PREFIX .. L["the minimap button library isn't loaded."])
         return
     end
     self:SetOption("minimapHide", not DB.minimap.hide)
     if DB.minimap.hide then
-        print("|cff00ff96HealRankAdvisor:|r minimap button hidden. Type /hra minimap to show it again.")
+        print(PREFIX .. L["minimap button hidden. Type /hra minimap to show it again."])
     else
-        print("|cff00ff96HealRankAdvisor:|r minimap button shown.")
+        print(PREFIX .. L["minimap button shown."])
     end
 end
 
@@ -2101,11 +2544,11 @@ end
 -- read and write the account-wide saved table, so they always agree.
 -- ============================================================
 local OPTION_LIST = {
-    { key = "crit",          name = "Count crits" },
-    { key = "group",         name = "Group heals hit every target" },
-    { key = "untrained",     name = "Show untrained ranks" },
-    { key = "hotByDuration", name = "HoT HPS by duration" },
-    { key = "highestOnly",   name = "Highest rank only" },
+    { key = "crit",          name = L["Count crits"] },
+    { key = "group",         name = L["Group heals hit every target"] },
+    { key = "untrained",     name = L["Show untrained ranks"] },
+    { key = "hotByDuration", name = L["HoT HPS by duration"] },
+    { key = "highestOnly",   name = L["Highest rank only"] },
 }
 
 -- Applies an option change from the table window, the Settings panel or a slash command.
@@ -2151,8 +2594,8 @@ function HRA:SetupSettings()
         for _, o in ipairs(OPTION_LIST) do
             add(o.key, DB, o.key, o.name, OPTION_TIPS[o.key], DEFAULTS[o.key])
         end
-        add("minimapHide", DB.minimap, "hide", "Hide minimap button",
-            "Hide the Lightwell button on the minimap. The table is still available from the addon list button next to the minimap and with /hra.", false)
+        add("minimapHide", DB.minimap, "hide", L["Hide minimap button"],
+            L["Hide the Lightwell button on the minimap. The table is still available from the addon list button next to the minimap and with /hra."], false)
         Settings.RegisterAddOnCategory(category)
         self.settings, self.settingsCategory = settings, category
     end)
@@ -2167,8 +2610,8 @@ function HRA:OpenSettings()
         local id = self.settingsCategory.GetID and self.settingsCategory:GetID() or self.settingsCategory
         Settings.OpenToCategory(id)
     else
-        print(("|cff00ff96HealRankAdvisor:|r the options panel isn't available (%s). Use the tick boxes at the bottom of the table instead.")
-            :format(self.settingsUnavailable or "unknown reason"))
+        print(PREFIX .. (L["the options panel isn't available (%s). Use the tick boxes at the bottom of the table instead."])
+            :format(self.settingsUnavailable or L["unknown reason"]))
     end
 end
 
@@ -2178,16 +2621,16 @@ end
 SLASH_HEALRANKADVISOR1 = "/hra"
 SLASH_HEALRANKADVISOR2 = "/healranks"
 local function PrintHelp()
-    print(("|cff00ff96HealRankAdvisor %s|r commands:"):format(VERSION))
-    print("  /hra            Open or close the table")
-    print("  /hra refresh    Recalculate the table")
-    print("  /hra options    Open the options in the game's AddOns settings")
-    print("  /hra talents    List your talents and the effects found on your heals")
-    print("  /hra minimap    Show or hide the minimap button")
-    print("  /hra resetobs   Forget learned HoT durations and coefficient measurements")
-    print("  /hra errors     Show caught errors in a window you can copy from")
-    print("  /hra debug      Print the parsed values for every row")
-    print("  /hra help       Show this list")
+    print(("|cff00ff96HealRankAdvisor %s|r "):format(VERSION) .. L["commands:"])
+    print("  /hra            " .. L["Open or close the table"])
+    print("  /hra refresh    " .. L["Recalculate the table"])
+    print("  /hra options    " .. L["Open the options in the game's AddOns settings"])
+    print("  /hra talents    " .. L["List your talents and the effects found on your heals"])
+    print("  /hra minimap    " .. L["Show or hide the minimap button"])
+    print("  /hra resetobs   " .. L["Forget learned HoT durations and coefficient measurements"])
+    print("  /hra errors     " .. L["Show caught errors in a window you can copy from"])
+    print("  /hra debug      " .. L["Print the parsed values for every row"])
+    print("  /hra help       " .. L["Show this list"])
 end
 
 local function SlashHandler(msg)
@@ -2202,23 +2645,23 @@ local function SlashHandler(msg)
         local talents = HRA:ReadTalents()
         local mods = HRA:GetTalentMods(talents)
         local any = false
-        print(("|cff00ff96HealRankAdvisor|r found %d talents with points (%s)."):format(#talents, HRA.talentMethod or "?"))
+        print(PREFIX .. (L["found %d talents with points (%s)."]):format(#talents, HRA.talentMethod or "?"))
         local names = {}
         for _, t in ipairs(talents) do names[#names + 1] = ("%s %d/%d"):format(t.name, t.rank, t.maxRank or t.rank) end
         if #names > 0 then print("  " .. table.concat(names, ", ")) end
-        print("|cff00ff96HealRankAdvisor|r talent effects found:")
-        for sp, m in pairs(mods.cast) do any = true; print(("  %s: cast time -%ss  (%s)"):format(sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
-        for sp, m in pairs(mods.dur)  do any = true; print(("  %s: duration +%ss  (%s)"):format(sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
-        local CAT = { ["*"] = "all heals", ["@instant"] = "instant spells", ["@holy"] = "Holy spells", ["@nature"] = "Nature spells" }
-        for sp, m in pairs(mods.heal) do any = true; print(("  %s: healing +%s%%  (%s)"):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
-        for sp, m in pairs(mods.cost) do any = true; print(("  %s: mana cost -%s%%  (%s)"):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
-        for sp, m in pairs(mods.crit) do any = true; print(("  %s: crit +%s%%  (%s)"):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
-        for _, m in pairs(mods.aegis) do any = true; print(("  critical heals: shield for %s%% of the heal  (%s)"):format(FmtSec(m.amount), table.concat(m.sources, ", "))) end
-        for sp, m in pairs(mods.refund) do any = true; print(("  %s: crits have a %s%% chance to refund %s%% of the base cost  (%s)"):format(
+        print(PREFIX .. L["talent effects found:"])
+        for sp, m in pairs(mods.cast) do any = true; print(("  " .. L["%s: cast time -%ss  (%s)"]):format(sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
+        for sp, m in pairs(mods.dur)  do any = true; print(("  " .. L["%s: duration +%ss  (%s)"]):format(sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
+        local CAT = { ["*"] = L["all heals"], ["@instant"] = L["instant spells"], ["@holy"] = L["Holy spells"], ["@nature"] = L["Nature spells"] }
+        for sp, m in pairs(mods.heal) do any = true; print(("  " .. L["%s: healing +%s%%  (%s)"]):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
+        for sp, m in pairs(mods.cost) do any = true; print(("  " .. L["%s: mana cost -%s%%  (%s)"]):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
+        for sp, m in pairs(mods.crit) do any = true; print(("  " .. L["%s: crit +%s%%  (%s)"]):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
+        for _, m in pairs(mods.aegis) do any = true; print(("  " .. L["critical heals: shield for %s%% of the heal  (%s)"]):format(FmtSec(m.amount), table.concat(m.sources, ", "))) end
+        for sp, m in pairs(mods.refund) do any = true; print(("  " .. L["%s: crits have a %s%% chance to refund %s%% of the base cost  (%s)"]):format(
             sp, FmtSec(m.chance), FmtSec(m.pct), table.concat(m.sources, ", "))) end
-        print("  (mana cost talents are already included in the game's spell costs)")
-        if not any then print("  none") end
-        print("  (* = read from the addon's fallback table instead of the talent tooltip)")
+        print("  " .. L["(mana cost talents are already included in the game's spell costs)"])
+        if not any then print("  " .. L["none"]) end
+        print("  " .. L["(* = read from the addon's fallback table instead of the talent tooltip)"])
         return
     elseif msg == "debug" then
         local ok, rows = pcall(HRA.ComputeRows, HRA)
@@ -2238,7 +2681,7 @@ local function SlashHandler(msg)
         wipe(CDB.observed)
         CDB.healMode, CDB.samples = {}, {}
         CDB.costObs, CDB.costMode = nil, nil   -- leftovers from older versions
-        print("|cff00ff96HealRankAdvisor:|r learned durations, mana costs and measurements cleared.")
+        print(PREFIX .. L["learned durations and measurements cleared."])
         if MainFrame and MainFrame:IsShown() then HRA:Refresh() end
         return
     elseif msg == "minimap" then
@@ -2251,7 +2694,7 @@ local function SlashHandler(msg)
         HRA:OpenSettings()
         return
     elseif msg ~= "" then
-        print(("|cff00ff96HealRankAdvisor:|r unknown command \"%s\"."):format(msg))
+        print(PREFIX .. (L["unknown command \"%s\"."]):format(msg))
         PrintHelp()
         return
     end
@@ -2323,7 +2766,7 @@ end
 
 function handlers.PLAYER_LOGIN()
     ev:UnregisterEvent("PLAYER_LOGIN")
-    print(("|cff00ff96HealRankAdvisor %s|r loaded  —  /hra to open, /hra help for commands"):format(VERSION))
+    print(("|cff00ff96HealRankAdvisor %s|r "):format(VERSION) .. L["loaded  -  /hra to open, /hra help for commands"])
 end
 
 function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellID)

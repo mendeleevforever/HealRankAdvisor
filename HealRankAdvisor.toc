@@ -1,9 +1,21 @@
 ## Interface: 16001
 ## Title: Heal Rank Advisor
 ## Notes: HPS, HPM, healing power coefficient and base heal for every healing spell rank you can use
+## Notes-deDE: HPS, HPM, Heilkraft-Koeffizient und Basisheilung für jeden Rang deiner Heilzauber
+## Notes-frFR: HPS, HPM, coefficient de puissance des soins et soin de base de chaque rang de vos sorts de soins
+## Notes-esES: HPS, HPM, coeficiente de poder de sanación y sanación base de cada rango de tus hechizos de sanación
+## Notes-esMX: HPS, HPM, coeficiente de poder de sanación y sanación base de cada rango de tus hechizos de sanación
+## Notes-ptBR: HPS, HPM, coeficiente de poder de cura e cura base de cada grau dos seus feitiços de cura
+## Notes-ruRU: HPS, HPM, коэффициент силы исцеления и базовое исцеление для каждого ранга ваших исцеляющих заклинаний
 ## Author: MendeleevForever
-## Version: 1.6.1
+## Version: 1.7.1
 ## Category: Healer
+## Category-deDE: Heiler
+## Category-frFR: Soigneur
+## Category-esES: Sanador
+## Category-esMX: Sanador
+## Category-ptBR: Curandeiro
+## Category-ruRU: Лекарь
 ## IconTexture: 135980
 ## X-Curse-Project-ID: 1762670
 ## SavedVariables: HealRankAdvisorDB
@@ -19,5 +31,6 @@ Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
 Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
 Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
 
+Locales.lua
 Data.lua
 HealRankAdvisor.lua
