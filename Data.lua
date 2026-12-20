@@ -94,7 +94,7 @@ ns.SPELLS = {
         { name = "Flash of Light", coef = "cast",
           ranks = { {19750,20,1.5}, {19939,26,1.5}, {19940,34,1.5}, {19941,42,1.5},
                     {19942,50,1.5}, {19943,58,1.5} } },
-        { name = "Holy Shock", coef = 1.5 / 3.5, hybrid = true,
+        { name = "Holy Shock", coef = 1.5 / 3.5, hybrid = true, cooldown = 30,   -- original game; the client's value wins
           ranks = { {20473,40}, {20929,48}, {20930,56} } },
         -- WoW Forever Holy capstone. Light's Vigil itself doesn't heal: "The caster's next
         -- Holy Shock on the target incurs no cooldown and heals the target and their party
@@ -128,6 +128,7 @@ ns.SPELLS = {
 --   "Increases the amount healed by your Renew spell by 15%"            (heal = { spell = pct })
 --   "Reduces the mana cost of your Smite, Holy Fire, and instant cast spells by 9%"   (cost)
 --   "Increases the critical effect chance of your Holy spells by 5%"     (crit)
+--   "Allows 50% of your Mana regeneration to continue while casting"     (regenMax)
 --   ("*" = all heals, "@instant" = instant casts, "@holy" / "@nature" = that school)
 -- so new WoW Forever talents are picked up automatically.
 -- The table below is only used if a talent's tooltip can't be read/understood.
@@ -145,6 +146,13 @@ ns.TALENT_FALLBACK = {
     ["Improved Power Word: Shield"] = { perRank = true, heal = { ["power word: shield"] = 5 } },
     -- Crit shields
     ["Divine Aegis"]           = { perRank = true, aegis = { ["*"] = 5 } },
+    -- Mana regen while casting (5-second rule): % at full rank, scaled by points spent.
+    -- Forever values: Meditation 17/33/50%, Reverence 30% at full rank (sources disagree
+    -- on 2 or 3 ranks, so it's scaled by your max rank), Reflection/Mindfulness 50%.
+    ["Meditation"]             = { regenMax = 50 },
+    ["Reverence"]              = { regenMax = 30 },
+    ["Reflection"]             = { regenMax = 50 },
+    ["Mindfulness"]            = { regenMax = 50 },
     -- Mana back on crit: chance is per rank, refund is a % of the spell's base cost
     ["Illumination"]           = { perRank = true, refund = { chance = 20, pct = 50,
                                    spells = { "flash of light", "holy light", "light's vigil", "holy shock" } } },

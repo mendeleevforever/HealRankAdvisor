@@ -11,7 +11,7 @@ ns.HRA = HRA
 local L = ns.L                  -- translations (Locales.lua); unknown keys return the English text
 local PREFIX = "|cff00ff96HealRankAdvisor:|r "
 
-local VERSION = "1.7.1"
+local VERSION = "1.8.0"
 local GCD     = 1.5
 local DB        -- account-wide settings  (HealRankAdvisorDB)
 local CDB       -- per-character data     (HealRankAdvisorCharDB)
@@ -19,6 +19,7 @@ local CDB       -- per-character data     (HealRankAdvisorCharDB)
 -- Account-wide settings
 local DEFAULTS = {
     crit          = true,   -- include average crit (direct heals and HoT ticks)
+    regen         = true,   -- include mana regeneration in the out-of-mana columns
     group         = true,   -- multiply group heals by number of targets
     untrained     = true,   -- show ranks available at your level but not trained
     hotByDuration = false,  -- HoT HPS = total / HoT duration instead of / cast time
@@ -63,6 +64,20 @@ end
 local function FmtSec(x)
     local s = ("%.2f"):format(x or 0):gsub("%.?0+$", "")
     return s
+end
+
+-- Durations: "45s", "2:35", "1h 05m"
+local function FmtDur(sec)
+    sec = math.floor((sec or 0) + 0.5)
+    if sec < 60 then return (L["%ds"]):format(sec) end
+    if sec < 3600 then return ("%d:%02d"):format(math.floor(sec / 60), sec % 60) end
+    return (L["%dh %02dm"]):format(math.floor(sec / 3600), math.floor(sec % 3600 / 60))
+end
+
+-- Large amounts: "45,678", "1.23M"
+local function FmtBig(n)
+    if (n or 0) >= 1000000 then return (L["%.2fM"]):format(n / 1000000) end
+    return FmtInt(n)
 end
 
 local function Clean(s)
@@ -199,6 +214,46 @@ local function ManaCost(id)
         end
     end
     return 0
+end
+
+-- Base cooldown in seconds (0 if none). Capability probe: C_Spell first, then the
+-- Mainline global. Returns nil when neither exists or the value is hidden.
+local function BaseCooldown(id)
+    local fn = (C_Spell and C_Spell.GetSpellBaseCooldown) or GetSpellBaseCooldown
+    if type(fn) ~= "function" or not id then return nil end
+    local ok, ms = pcall(fn, id)
+    if type(ms) == "table" then ms = ms.cooldownMS or ms.cooldown end
+    ms = ok and Num(ms)
+    if ms then return ms / 1000 end
+end
+
+-- Maximum mana. Unit data can be secret in combat: the last readable value is kept.
+local function MaxMana()
+    local v = Usable(UnitPowerMax("player", 0), "number", nil)      -- 0 = mana
+    if v and v > 0 then HRA.lastMaxMana = v end
+    return HRA.lastMaxMana
+end
+
+-- The game's own mana regeneration, per second (Forever lists both functions; each is
+-- capability-probed). GetManaRegen: not casting / while casting (5-second rule),
+-- MP5 from gear included. GetManaRegenFromSpirit (1.60.2+): the Spirit part only.
+-- Both can be secret while unit stats are restricted (combat): the last readable
+-- values are kept.
+local function ReadRegen()
+    local r = {}
+    if type(GetManaRegen) == "function" then
+        local ok, a, b = pcall(GetManaRegen)
+        if ok then r.base, r.casting = Num(a), Num(b) end
+    end
+    if type(GetManaRegenFromSpirit) == "function" then
+        local ok, a, b = pcall(GetManaRegenFromSpirit)
+        if ok then r.spirit, r.spiritCasting = Num(a), Num(b) end
+    end
+    if r.base or r.spirit then
+        HRA.lastRegen = r
+        return r, false
+    end
+    return HRA.lastRegen, HRA.lastRegen ~= nil      -- second value: from cache
 end
 
 -- Hidden tooltip, only used if C_TooltipInfo can't describe a spell or talent.
@@ -601,11 +656,23 @@ function ns.ParseTalentText(text, mods, src)
         local conditional = clause:find("when activated") or clause:find("your next") or clause:find(" when cast on")
             or clause:find("after ") or clause:find("chance to ")
 
+        -- Regen while casting: "Allows 50% of your Mana regeneration to continue while casting"
+        -- (Meditation, Reverence, Reflection, Mindfulness). Timed ones ("for 15 sec after a
+        -- kill", Spirit Tap) are skipped by the conditional check.
+        if clause:find("while casting") and clause:find("regenerat") and not conditional
+           and not clause:find("for the duration") and not clause:find("for [%d%.]+ sec")
+           and not clause:find("lasts") and clause:find("([%d%.]+)%%") then
+            local pct = Pct(clause:match("([%d%.]+)%%"))
+            if pct and pct > 0 then
+                AddMod(mods.regen, "*", pct, src)
+                found = true
+            end
+
         -- Mana back on crit: "After getting a critical effect from your Flash of Light, Holy
         -- Light, Light's Vigil, or Holy Shock heal spell you have a 100% chance to gain Mana
         -- equal to 50% of the base cost of the spell" (Illumination). Checked before the
         -- conditional filter, since it starts with "after".
-        if clause:find("critical") and clause:find("gain mana") and clause:find("base cost") then
+        elseif clause:find("critical") and clause:find("gain mana") and clause:find("base cost") then
             local chunk = clause:match("critical %a+ from (.-) heal spells?") or clause:match("critical %a+ from (.-) spells?")
             local chance = Pct(clause:match("([%d%.]+)%% chance to gain mana")) or 100
             local back = Pct(clause:match("mana equal to ([%d%.]+)%% of the base cost"))
@@ -715,6 +782,16 @@ end
 -- the game's own (localized) spell names. Untested on real non-English clients.
 -- ============================================================
 local STEM = {
+    regen   = { "regenerat", "regenerier", "régénér", "regenera", "восполнен", "восстановлен", "регенерац" },
+    casting = { "while casting", "beim zaubern", "während des zauberns", "während ihr zaubert", "während des wirkens",
+                "pendant l'incantation", "en incantant", "pendant que vous lancez", "mientras lanzas", "al lanzar hechizos",
+                "durante el lanzamiento", "enquanto lança", "durante a conjuração", "ao lançar feitiços",
+                "во время произнесения", "при произнесении", "во время применения", "при применении заклинаний" },
+    -- "for the duration" (Spirit Tap's second sentence). Timed effects with a number of
+    -- seconds are caught separately.
+    timed   = { "for the duration", "für die dauer", "währenddessen", "pendant la durée", "pendant ce temps",
+                "mientras dure", "durante ese tiempo", "durante este tiempo", "durante esse tempo", "durante este tempo",
+                "в течение этого времени", "на время действия" },
     crit    = { "critical", "krit", "critique", "crític", "критич" },
     mana    = { "mana", "maná", "ман" },
     cost    = { "cost", "kosten", "coût", "coste", "custo", "стоимост", "затрат", "расход" },
@@ -733,6 +810,10 @@ local STEM = {
     cond    = { "your next", "nächst", "prochain", "siguiente", "próxim", "следующ",
                 "when activated", "bei aktivierung", "lorsqu'il est activé", "al activarse", "quando ativad", "при активации",
                 " while ", " während ", " pendant ", " mientras ", " enquanto ", " пока ",
+                "when cast on", "auf ziele", "sur des cibles", "en objetivos", "em alvos", "на цели" },
+    -- the same without the "while" words, which several languages also use for "while casting"
+    condStrict = { "your next", "nächst", "prochain", "siguiente", "próxim", "следующ",
+                "when activated", "bei aktivierung", "lorsqu'il est activé", "al activarse", "quando ativad", "при активации",
                 "when cast on", "auf ziele", "sur des cibles", "en objetivos", "em alvos", "на цели" },
     instant = { "instant", "spontan", "sofort", "instantané", "instantáne", "instantâne", "мгновен" },
     holy    = { "holy spells", "heiligzauber", "zauber der schule heilig", "sorts du sacré", "sorts de sacré",
@@ -850,7 +931,13 @@ function ns.ParseTalentTextIntl(text, mods, src, names)
             if not any and allIfNone and Has(clause, "spell") then fn({ key = "*" }) end
         end
 
-        if Has(clause, "crit") and Has(clause, "mana") and Has(clause, "base") and #pcts > 0 then
+        if Has(clause, "regen") and Has(clause, "casting") and #pcts > 0 and not Has(clause, "condStrict")
+           and not Has(clause, "timed") and #secs == 0 then
+            -- Regen while casting (Meditation, Reverence, ...): timed effects are skipped
+            AddMod(mods.regen, "*", pcts[1].v, src)
+            found = true
+
+        elseif Has(clause, "crit") and Has(clause, "mana") and Has(clause, "base") and #pcts > 0 then
             -- Mana back on crit (Illumination): the % right before "base cost" is the refund
             local bpos = Has(clause, "base")
             local refundTok
@@ -1082,7 +1169,7 @@ local function TalentText(t)
 end
 
 function HRA:GetTalentMods(talents)
-    local mods = { cast = {}, dur = {}, heal = {}, cost = {}, crit = {}, aegis = {}, refund = {} }
+    local mods = { cast = {}, dur = {}, heal = {}, cost = {}, crit = {}, aegis = {}, refund = {}, regen = {} }
     talents = talents or self.talents or self:ReadTalents()
     for _, t in ipairs(talents) do
         local name, rank = t.name, t.rank
@@ -1107,6 +1194,11 @@ function HRA:GetTalentMods(talents)
             for sp, v in pairs(fb.cost or {}) do AddMod(mods.cost, sp, v * mult, src .. "*") end
             for sp, v in pairs(fb.crit or {}) do AddMod(mods.crit, sp, v * mult, src .. "*") end
             for sp, v in pairs(fb.aegis or {}) do AddMod(mods.aegis, sp, v * mult, src .. "*") end
+            -- Regen while casting: the % at full rank, scaled by points spent
+            -- (Meditation is 17/33/50%, so it isn't a whole number per rank)
+            if fb.regenMax then
+                AddMod(mods.regen, "*", fb.regenMax * rank / math.max(1, t.maxRank or rank), src .. "*")
+            end
             if fb.refund then
                 for _, sp in ipairs(fb.refund.spells) do
                     mods.refund[sp] = { chance = math.min(100, fb.refund.chance * mult), pct = fb.refund.pct,
@@ -1332,6 +1424,92 @@ function HRA:SampleStatus(id)
     return txt
 end
 
+-- ============================================================
+-- MANA REGENERATION AND RUNNING OUT OF MANA
+-- ============================================================
+
+-- Your regen per second while casting (inside the 5-second rule) and otherwise.
+-- The game's numbers come first. They should already include talents like Meditation
+-- and Reverence (as the character sheet does); if they clearly don't, the talent is
+-- added here:
+--   * with the Spirit part known: MP5 = not-casting - Spirit; if while-casting equals
+--     MP5 alone, the talent's % of Spirit regen is added;
+--   * without it: if while-casting is 0, the talent's % of the not-casting regen is added.
+function HRA:RegenModel(mods)
+    local raw, cached = ReadRegen()
+    local talent = mods.regen and mods.regen["*"]
+    local pct = talent and math.min(100, talent.amount) or 0
+    local m = { talentPct = pct, talentSrc = talent and table.concat(talent.sources, ", ") or nil, cached = cached }
+    if not raw then
+        m.unavailable = true
+        return m
+    end
+    if raw.base then
+        m.out, m.inFSR = raw.base, raw.casting or 0
+        if raw.spirit and raw.spirit > 0 and raw.spirit <= raw.base + 0.01 then
+            m.spirit = raw.spirit
+            m.mp5 = math.max(0, raw.base - raw.spirit)
+            if pct > 0 then
+                local withTalent = m.mp5 + raw.spirit * pct / 100
+                if math.abs(m.inFSR - m.mp5) + 0.05 < math.abs(m.inFSR - withTalent) then
+                    m.inFSR, m.talentAdded = withTalent, true
+                end
+            end
+        elseif pct > 0 and m.inFSR <= 0.001 and m.out > 0 then
+            m.inFSR, m.talentAdded = m.out * pct / 100, true
+        end
+    else
+        -- Only the Spirit part is readable: MP5 from gear is missing
+        m.out = raw.spirit
+        m.inFSR = raw.spiritCasting or (raw.spirit * pct / 100)
+        m.spirit, m.noMp5 = raw.spirit, true
+    end
+    if m.inFSR > m.out then m.inFSR = m.out end
+    return m
+end
+
+-- Casting one rank back to back from full mana. Each cast costs `cost` (average, after
+-- refunds) and heals `heal`; one cast every `cycle` seconds. Mana is spent when a cast
+-- finishes, which starts the 5-second rule: the first min(5, cycle) seconds of each
+-- cycle regenerate at the while-casting rate, the rest at the normal rate.
+-- Returns time/heal/casts without regen (…0), with regen (…1), and the ones the
+-- "Mana regen" option picks (time/heal/casts, never).
+function HRA:OutOfMana(cost, heal, cycle)
+    local ctx = self.ctx or {}
+    local res = { cycle = cycle }
+    local maxMana = ctx.maxMana
+    if not maxMana or maxMana <= 0 or not cycle or cycle <= 0 then
+        res.unknown = true
+        return res
+    end
+    res.maxMana = maxMana
+    if not cost or cost <= 0 then
+        res.never, res.free = true, true
+        return res
+    end
+    local casts0 = maxMana / cost
+    res.casts0, res.time0, res.heal0 = casts0, casts0 * cycle, casts0 * heal
+    local rg = ctx.regen
+    if rg and not rg.unavailable and rg.out then
+        res.fsr = math.min(5, cycle)
+        res.after = math.max(0, cycle - 5)
+        res.regenCycle = rg.inFSR * res.fsr + rg.out * res.after
+        res.net = cost - res.regenCycle
+        if res.net <= cost * 0.001 then
+            res.never1 = true
+        else
+            local c = maxMana / res.net
+            res.casts1, res.time1, res.heal1 = c, c * cycle, c * heal
+        end
+    end
+    if DB.regen and res.regenCycle then
+        res.never, res.casts, res.time, res.heal = res.never1, res.casts1, res.time1, res.heal1
+    else
+        res.casts, res.time, res.heal = res.casts0, res.time0, res.heal0
+    end
+    return res
+end
+
 function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     local def  = e.def
     local desc = SpellDesc(e.id)
@@ -1529,15 +1707,18 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     local partner = def.combo and self.ctx and self.ctx.partners and self.ctx.partners[def.combo]
 
     -- ---- Time used for HPS ----
-    local time
+    -- castCycle = time you spend on one cast (cast time or global cooldown, channel time,
+    -- both casts of a combo). "HoT HPS by duration" only changes the HPS shown.
+    local castCycle
     if def.channel then
-        time = effDur or castNow
+        castCycle = effDur or castNow
     else
-        time = math.max(cast, GCD)
-        if partner then time = time + math.max(partner.cast, GCD) end
-        if DB.hotByDuration and hotAvg > 0 and effDur and effDur > 0 and not def.totem then
-            time = effDur
-        end
+        castCycle = math.max(cast, GCD)
+        if partner then castCycle = castCycle + math.max(partner.cast, GCD) end
+    end
+    local time = castCycle
+    if not def.channel and DB.hotByDuration and hotAvg > 0 and effDur and effDur > 0 and not def.totem then
+        time = effDur
     end
 
     -- ---- Mana cost ----
@@ -1564,6 +1745,22 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
         refundAmt = anyCrit * (refund.chance / 100) * (refund.pct / 100) * baseCost
         row.refundChance = anyCrit
         mana = math.max(0, mana - refundAmt)
+    end
+
+    -- ---- Running out of mana ----
+    -- Casting only this rank, back to back, from full mana. A spell with a cooldown is
+    -- cast once per cooldown; a totem once per totem lifetime.
+    local cooldown = BaseCooldown(e.id)
+    if cooldown == nil then cooldown = def.cooldown end
+    local cycle = math.max(castCycle or GCD, cooldown or 0)
+    if def.totem and effDur and effDur > cycle then cycle = effDur end
+    local oom = self:OutOfMana(mana, total, cycle)
+    oom.cooldown = cooldown
+    row.oom = oom
+    if oom.never then
+        row.oomTime, row.oomHeal = math.huge, math.huge
+    elseif oom.time then
+        row.oomTime, row.oomHeal = oom.time, oom.heal
     end
 
     row.castNow, row.cast = castNow, cast
@@ -1608,7 +1805,7 @@ function HRA:ComputeRows()
     local school = ns.CLASS_SCHOOL[class] or 2
     local critPct = GetSpellCritChance and GetSpellCritChance(school) or 0
     if Secret(critPct) or type(critPct) ~= "number" then critPct = 0 end
-    self.ctx = { school = school, partners = {} }
+    self.ctx = { school = school, partners = {}, maxMana = MaxMana(), regen = self:RegenModel(mods) }
     -- Spells another row depends on (Light's Vigil -> Holy Shock): highest known rank
     local needed = {}
     for _, e in ipairs(entries) do if e.def.combo then needed[e.def.combo] = true end end   -- English names
@@ -1686,6 +1883,7 @@ function HRA:ComputeRows()
     self.lastMods = mods
     local className = Usable((UnitClass("player")), "string", nil) or class
     return rows, { level = level, class = class, className = className, bonus = bonus, crit = critPct,
+                   maxMana = self.ctx.maxMana,
                    critTalent = critTalent, school = school }
 end
 
@@ -1695,7 +1893,7 @@ end
 local MainFrame
 local ROWS = {}
 local LH = 18
-local FRAME_W, FRAME_H = 810, 540
+local FRAME_W, FRAME_H = 944, 540
 local SCROLL_LEFT = 20          -- scroll area inset from the window's left edge
 local CHILD_W = FRAME_W - SCROLL_LEFT - 40
 
@@ -1736,6 +1934,10 @@ local COLS = {
       tip = L["Healing per second. Coloured red (lowest) to green (highest) within each spell."] },
     { key = "hpm",   label = L["HPM"],    w = 52,  justify = "RIGHT",  sort = "hpm",
       tip = L["Healing per mana. Coloured red (lowest) to green (highest) within each spell."] },
+    { key = "oom",   label = L["OOM"],    w = 58,  justify = "RIGHT",  sort = "oomTime",
+      tip = L["Time until you run out of mana casting only this rank, back to back, from full mana. Includes mana regeneration if Mana regen is ticked."] },
+    { key = "oomheal", label = L["OOM Heal"], w = 64, justify = "RIGHT", sort = "oomHeal",
+      tip = L["Total healing done before you run out of mana casting only this rank. Coloured red (lowest) to green (highest) within each spell."] },
 }
 do
     local x = 6
@@ -1923,8 +2125,100 @@ local function RowOnEnter(self)
     GT:AddDoubleLine(L["Mana:"], FmtInt(r.mana), 1, 0.82, 0, 1, 1, 1)
     GT:AddDoubleLine(L["HPS:"], r.hps and (L["%.1f  (over %ss)"]):format(r.hps, FmtSec(r.time)) or "-", 1, 0.82, 0, 1, 1, 1)
     GT:AddDoubleLine(L["HPM:"], r.hpm and ("%.2f"):format(r.hpm) or "-", 1, 0.82, 0, 1, 1, 1)
+    HRA:AddOomLines(GT, r)
     GT:AddLine((L["Spell ID %d"]):format(r.id), 0.4, 0.4, 0.4)
     GT:Show()
+end
+
+-- Regen numbers (checkbox tooltip and row tooltips). Shown per 5 sec, like the
+-- character sheet.
+function HRA:AddRegenLines(GT)
+    local m = self.ctx and self.ctx.regen
+    if not m or m.unavailable then
+        GT:AddLine(L["The game doesn't report your mana regeneration to addons, so it can't be included."], 1, 0.5, 0.3, true)
+        return
+    end
+    GT:AddLine(" ")
+    GT:AddDoubleLine(L["While casting (5-second rule):"], (L["%.1f per 5 sec"]):format(m.inFSR * 5), 0.8, 0.8, 0.8, 1, 1, 1)
+    GT:AddDoubleLine(L["Not casting:"], (L["%.1f per 5 sec"]):format(m.out * 5), 0.8, 0.8, 0.8, 1, 1, 1)
+    if m.mp5 then
+        GT:AddLine("  " .. (L["MP5 from gear (%.1f) keeps working while casting; Spirit regen (%.1f) mostly stops"]):format(
+            m.mp5 * 5, m.spirit * 5), 0.6, 0.6, 0.6, true)
+    end
+    if m.talentPct > 0 then
+        local state = m.talentAdded and L["added by the addon (not in the game's number)"] or L["already in the game's number"]
+        GT:AddLine("  " .. (L["%s%% of Spirit regen continues while casting (%s): %s"]):format(
+            FmtSec(m.talentPct), m.talentSrc or "?", state), m.talentAdded and 1 or 0.6, m.talentAdded and 0.9 or 0.6,
+            m.talentAdded and 0.3 or 0.6, true)
+    end
+    if m.noMp5 then
+        GT:AddLine("  " .. L["Only the Spirit part could be read: MP5 from gear isn't included."], 1, 0.5, 0.3, true)
+    end
+    if m.cached then
+        GT:AddLine("  " .. L["Values from before combat (hidden during combat)."], 0.6, 0.6, 0.6, true)
+    end
+end
+
+-- "Out of mana" block of a row tooltip
+function HRA:AddOomLines(GT, r)
+    local o = r.oom
+    if not o or r.pending then return end
+    GT:AddLine(" ")
+    GT:AddLine(L["Running out of mana (only this rank, from full mana):"], 1, 0.82, 0, true)
+    if o.unknown then
+        GT:AddLine("  " .. L["your maximum mana isn't known yet: click Refresh out of combat"], 1, 0.5, 0.3, true)
+        return
+    end
+    if o.free then
+        GT:AddLine("  " .. L["costs no mana"], 0.4, 1, 0.4)
+        return
+    end
+    local how = (L["one cast every %ss"]):format(FmtSec(o.cycle))
+    if o.cooldown and o.cooldown > 0 and o.cycle > (r.time or 0) + 0.01 then
+        how = how .. (L[" (cooldown %ss)"]):format(FmtSec(o.cooldown))
+    elseif r.totem then
+        how = how .. L[" (when the totem ends)"]
+    end
+    GT:AddLine("  " .. how, 0.6, 0.6, 0.6, true)
+    if r.hot > 0 and not r.channel and not r.totem then
+        GT:AddLine("  " .. L["each heal over time on a different target"], 0.6, 0.6, 0.6, true)
+    end
+
+    local function result(label, never, time, heal, casts, bright)
+        local c = bright and 1 or 0.6
+        if never then
+            GT:AddDoubleLine(label, L["never"], c * 0.8, c * 0.8, c * 0.8, 0.4, 1, 0.4)
+        else
+            GT:AddDoubleLine(label, (L["%s, heals %s (%s casts)"]):format(FmtDur(time), FmtBig(heal), FmtSec(math.floor(casts * 10 + 0.5) / 10)),
+                c * 0.8, c * 0.8, c * 0.8, c, c, c)
+        end
+    end
+    local regenKnown = o.regenCycle ~= nil
+    if DB.regen and regenKnown then
+        GT:AddDoubleLine(L["Mana per cast:"], (L["%s - %s regen = %s"]):format(("%.1f"):format(r.mana), ("%.1f"):format(o.regenCycle),
+            ("%.1f"):format(o.net)), 0.8, 0.8, 0.8, 1, 1, 1)
+        local m = self.ctx.regen
+        if o.after > 0 then
+            GT:AddLine("  " .. (L["regen per cast: %.1f/s for %ss inside the 5-second rule + %.1f/s for %ss after it"]):format(
+                m.inFSR, FmtSec(o.fsr), m.out, FmtSec(o.after)), 0.6, 0.6, 0.6, true)
+        else
+            GT:AddLine("  " .. (L["regen per cast: %.1f/s for %ss, all inside the 5-second rule"]):format(
+                m.inFSR, FmtSec(o.fsr)), 0.6, 0.6, 0.6, true)
+        end
+        result(L["With regen:"], o.never1, o.time1, o.heal1, o.casts1, true)
+        result(L["Without regen:"], false, o.time0, o.heal0, o.casts0, false)
+        if o.never1 then
+            GT:AddLine("  " .. L["your regen covers the cost: this rank can be cast without running out"], 0.4, 1, 0.4, true)
+        end
+    else
+        GT:AddDoubleLine(L["Mana per cast:"], ("%.1f"):format(r.mana), 0.8, 0.8, 0.8, 1, 1, 1)
+        result(L["Without regen:"], false, o.time0, o.heal0, o.casts0, true)
+        if regenKnown then
+            result(L["With regen:"], o.never1, o.time1, o.heal1, o.casts1, false)
+        elseif DB.regen then
+            GT:AddLine("  " .. L["mana regeneration isn't available from the game, so it's left out"], 1, 0.5, 0.3, true)
+        end
+    end
 end
 
 local function GetRow(i)
@@ -1962,6 +2256,7 @@ local OPTION_TIPS = {
     group = L["Multiply group heals (Prayer of Healing, Chain Heal, Tranquility, ...) by the number of targets they hit."],
     untrained = L["Also list ranks you could train at your level but haven't yet (shown in grey)."],
     hotByDuration = L["HoT HPS = total heal / HoT duration (healing per second on the target) instead of total heal / time spent casting."],
+    regen = L["Include mana regeneration when working out how long you can cast each rank before running out of mana. Spirit regen mostly stops for 5 seconds after each cast (the 5-second rule); MP5 from gear keeps working; talents like Meditation and Reverence keep part of Spirit regen going."],
     highestOnly = L["Only show the highest rank you know of each spell (plus higher ranks you could train, if Untrained ranks is ticked). HPS and HPM colours then compare the spells with each other."],
 }
 
@@ -2110,7 +2405,7 @@ local function MakeFrame()
     local opts = {
         { "crit", L["Crit"] }, { "group", L["Group heals"] },
         { "untrained", L["Untrained ranks"] }, { "hotByDuration", L["HoT HPS by duration"] },
-        { "highestOnly", L["Highest rank only"] },
+        { "highestOnly", L["Highest rank only"] }, { "regen", L["Mana regen"] },
     }
     f.checks = {}
     for _, o in ipairs(opts) do
@@ -2127,6 +2422,7 @@ local function MakeFrame()
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine(label, 1, 0.82, 0)
             GameTooltip:AddLine(OPTION_TIPS[key], 1, 1, 1, true)
+            if key == "regen" then HRA:AddRegenLines(GameTooltip) end
             GameTooltip:Show()
         end)
         cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -2295,6 +2591,9 @@ function HRA:Render()
             if not g then g = {}; ranges[rangeKey(r)] = g end
             if r.hps then g.hpsLo = math.min(g.hpsLo or r.hps, r.hps); g.hpsHi = math.max(g.hpsHi or r.hps, r.hps) end
             if r.hpm then g.hpmLo = math.min(g.hpmLo or r.hpm, r.hpm); g.hpmHi = math.max(g.hpmHi or r.hpm, r.hpm) end
+            local oh = r.oomHeal
+            if oh and oh < math.huge then g.ohLo = math.min(g.ohLo or oh, oh); g.ohHi = math.max(g.ohHi or oh, oh) end
+            if oh == math.huge then g.ohNever = true end
         end
     end
 
@@ -2333,6 +2632,7 @@ function HRA:Render()
 
         if r.pending then
             set("coef", ""); set("base", ""); set("cast", ""); set("dur", ""); set("mana", ""); set("crit", ""); set("hps", ""); set("hpm", "")
+            set("oom", ""); set("oomheal", "")
             set("heal", L["loading..."], COLOR.grey)
         else
             local castText
@@ -2361,6 +2661,19 @@ function HRA:Render()
             local g = ranges[rangeKey(r)] or {}
             set("hps", r.hps and ("%.1f"):format(r.hps) or "-", { Grad(r.hps, g.hpsLo, g.hpsHi) })
             set("hpm", r.hpm and ("%.2f"):format(r.hpm) or "-", { Grad(r.hpm, g.hpmLo, g.hpmHi) })
+
+            -- Running out of mana. "never": regen covers the cost (or it costs nothing).
+            local o = r.oom or { unknown = true }
+            if o.unknown then
+                set("oom", "-"); set("oomheal", "-")
+            elseif o.never then
+                set("oom", L["never"], COLOR.green); set("oomheal", "-", COLOR.green)
+            else
+                set("oom", FmtDur(o.time))
+                -- a rank that never runs out tops its spell's range
+                local hi = g.ohNever and math.max(g.ohHi or 0, o.heal) * 1.0001 or g.ohHi
+                set("oomheal", FmtBig(o.heal), { Grad(o.heal, g.ohLo, hi) })
+            end
         end
         row:Show()
         y = y - LH
@@ -2387,6 +2700,7 @@ function HRA:Render()
     f.info:SetText((L["Level %d %s"]):format(info.level or 0, info.className or "?")
         .. SEP .. (L["Healing power %s"]):format(FmtInt(info.bonus))
         .. SEP .. (L["%s crit %s"]):format(SCHOOL[info.school] or L["Spell"], critText)
+        .. (info.maxMana and (SEP .. (L["Mana %s"]):format(FmtInt(info.maxMana))) or "")
         .. SEP .. (L["Updated %s"]):format(self.updatedAt or "-"))
 
     if self.tooltipsStale then
@@ -2549,6 +2863,7 @@ local OPTION_LIST = {
     { key = "untrained",     name = L["Show untrained ranks"] },
     { key = "hotByDuration", name = L["HoT HPS by duration"] },
     { key = "highestOnly",   name = L["Highest rank only"] },
+    { key = "regen",         name = L["Include mana regeneration"] },
 }
 
 -- Applies an option change from the table window, the Settings panel or a slash command.
@@ -2657,6 +2972,7 @@ local function SlashHandler(msg)
         for sp, m in pairs(mods.cost) do any = true; print(("  " .. L["%s: mana cost -%s%%  (%s)"]):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
         for sp, m in pairs(mods.crit) do any = true; print(("  " .. L["%s: crit +%s%%  (%s)"]):format(CAT[sp] or sp, FmtSec(m.amount), table.concat(m.sources, ", "))) end
         for _, m in pairs(mods.aegis) do any = true; print(("  " .. L["critical heals: shield for %s%% of the heal  (%s)"]):format(FmtSec(m.amount), table.concat(m.sources, ", "))) end
+        for _, m in pairs(mods.regen) do any = true; print(("  " .. L["mana regen while casting: %s%% of Spirit regen continues  (%s)"]):format(FmtSec(math.min(100, m.amount)), table.concat(m.sources, ", "))) end
         for sp, m in pairs(mods.refund) do any = true; print(("  " .. L["%s: crits have a %s%% chance to refund %s%% of the base cost  (%s)"]):format(
             sp, FmtSec(m.chance), FmtSec(m.pct), table.concat(m.sources, ", "))) end
         print("  " .. L["(mana cost talents are already included in the game's spell costs)"])
@@ -2666,15 +2982,22 @@ local function SlashHandler(msg)
     elseif msg == "debug" then
         local ok, rows = pcall(HRA.ComputeRows, HRA)
         if not ok then print("error: " .. tostring(rows)) return end
+        local rg = HRA.ctx and HRA.ctx.regen or {}
+        print(("maxMana=%s regen/s: notCasting=%s casting=%s spirit=%s mp5=%s talent=%s%% added=%s cached=%s"):format(
+            tostring(HRA.ctx and HRA.ctx.maxMana), tostring(rg.out), tostring(rg.inFSR), tostring(rg.spirit),
+            tostring(rg.mp5), tostring(rg.talentPct), tostring(rg.talentAdded), tostring(rg.cached)))
         for _, r in ipairs(rows) do
             local p = r.parsed or {}
-            print(("[%d] %s r%s lvl%s | castNow=%s ttDur=%s effDur=%s(%s) | min=%s max=%s hot=%s tick=%s/%s | tf=%s mana=%s coef=%s base=%s [%s] | HPS=%s HPM=%s"):format(
+            local o = r.oom or {}
+            print(("[%d] %s r%s lvl%s | castNow=%s ttDur=%s effDur=%s(%s) | min=%s max=%s hot=%s tick=%s/%s | tf=%s mana=%s coef=%s base=%s [%s] | HPS=%s HPM=%s | cycle=%s cd=%s oom=%s/%s"):format(
                 r.id, r.name, tostring(r.rank), tostring(r.level), tostring(r.castNow), tostring(r.ttDur),
                 tostring(r.effDur), tostring(r.durSrc), tostring(p.min), tostring(p.max), tostring(p.hotTotal),
                 tostring(p.tick), tostring(p.interval), tostring(r.tf), tostring(r.mana),
                 r.coef and ("%.3f"):format(r.coef) or "-", r.baseHeal and tostring(math.floor(r.baseHeal + 0.5)) or "-",
                 r.shareMeasured and "measured" or HRA:SampleStatus(r.id),
-                r.hps and ("%.1f"):format(r.hps) or "-", r.hpm and ("%.2f"):format(r.hpm) or "-"))
+                r.hps and ("%.1f"):format(r.hps) or "-", r.hpm and ("%.2f"):format(r.hpm) or "-",
+                tostring(o.cycle), tostring(o.cooldown), o.never and "never" or (o.time and ("%.0fs"):format(o.time) or "-"),
+                o.heal and ("%.0f"):format(o.heal) or "-"))
         end
         return
     elseif msg == "resetobs" then
@@ -2743,7 +3066,7 @@ function handlers.ADDON_LOADED(loadedName)
 
     -- Before 1.4.0 the options lived in the per-character table: carry them over once.
     if firstAccountLoad then
-        for _, k in ipairs({ "crit", "group", "untrained", "hotByDuration", "highestOnly", "sort" }) do
+        for _, k in ipairs({ "crit", "group", "untrained", "hotByDuration", "highestOnly", "regen", "sort" }) do
             if CDB[k] ~= nil then DB[k] = CDB[k] end
         end
         if type(CDB.minimap) == "table" then DB.minimap = MergeDefaults(CDB.minimap, DEFAULTS.minimap) end

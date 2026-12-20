@@ -8,7 +8,7 @@
 ## Notes-ptBR: HPS, HPM, coeficiente de poder de cura e cura base de cada grau dos seus feitiços de cura
 ## Notes-ruRU: HPS, HPM, коэффициент силы исцеления и базовое исцеление для каждого ранга ваших исцеляющих заклинаний
 ## Author: MendeleevForever
-## Version: 1.7.1
+## Version: 1.8.0
 ## Category: Healer
 ## Category-deDE: Heiler
 ## Category-frFR: Soigneur

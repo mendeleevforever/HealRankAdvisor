@@ -34,14 +34,16 @@ Each spell gets its own block, with one row per rank.
 | **Avg Heal** | The average amount one cast heals with your gear, crits included. |
 | **HPS** | Healing per second: how fast the rank heals. |
 | **HPM** | Healing per mana: how efficient the rank is. |
+| **OOM** | How long until you run out of mana casting only this rank, back to back, from full mana. *never* means your regen covers the cost. |
+| **OOM Heal** | How much you heal in that time. |
 
-**HPS and HPM are colour-coded within each spell**, from red (that spell's lowest) through yellow to green (that spell's highest), across the ranks you know. With **Highest rank only** ticked, the colours compare your spells with each other instead. This tells you at a glance which rank of *this* spell is fastest or most efficient. As a rule of thumb, a fast, high-HPS rank is for emergencies and a high-HPM rank is for long fights where mana matters.
+**HPS, HPM and OOM Heal are colour-coded within each spell**, from red (that spell's lowest) through yellow to green (that spell's highest), across the ranks you know. With **Highest rank only** ticked, the colours compare your spells with each other instead. This tells you at a glance which rank of *this* spell is fastest or most efficient. As a rule of thumb, a fast, high-HPS rank is for emergencies and a high-HPM rank is for long fights where mana matters.
 
 **Coef and Base marked with ~** are estimates. They become exact once the addon has measured them (see below).
 
 **Hover over any row** for the full breakdown: the spell's own tooltip, how much of the heal comes from your healing power, which talents affect it, crit details and more. **Hover a column header** for a short explanation of that column.
 
-**Click a column header** (Spell, Coef, Base, Mana, Avg Heal, HPS, HPM) to sort by it.
+**Click a column header** (Spell, Coef, Base, Mana, Avg Heal, HPS, HPM, OOM, OOM Heal) to sort by it.
 
 ### Colours in the Cast, HoT, Mana and Crit columns
 
@@ -60,6 +62,7 @@ The tick boxes along the bottom of the table change how the numbers are worked o
 - **Untrained ranks** – also shows ranks you could train at your level (in grey). Handy for deciding whether a trip to the trainer is worth it.
 - **HoT HPS by duration** – for heals over time, shows healing per second on the target instead of healing per second of your casting time.
 - **Highest rank only** – shows just the highest rank you know of each spell. If **Untrained ranks** is also ticked, higher ranks you could train still appear in grey.
+- **Mana regen** – includes your mana regeneration in the OOM and OOM Heal columns (on by default). Hover the tick box to see your current regen.
 
 Your options and the minimap button position are shared by all your characters.
 
@@ -107,6 +110,12 @@ Do this once per rank. Respeccing clears the confirmation, since your talents ma
 ---
 
 ## Good to know
+
+**Running out of mana.** The OOM columns assume you start with full mana and cast only that rank, as fast as you can. Spells with a cooldown (Penance, Holy Shock) are cast once per cooldown, and Healing Stream Totem once each time the totem ends. Heals over time are assumed to go on different targets. The numbers are averages: with Illumination, for example, the average mana it refunds is taken off every cast. Hover a row to see the cost per cast, the regen per cast, and the results with and without regen.
+
+**Mana regeneration and the five-second rule.** In WoW Forever, mana from **Spirit** mostly stops for 5 seconds after each spell that costs mana (the "five-second rule"). **MP5 from gear keeps working** the whole time. Talents such as **Meditation** (Priest), **Reverence** (Paladin), **Reflection** (Druid) and **Mindfulness** (Shaman) let part of your Spirit regen keep going while you cast. The addon uses the game's own two numbers, regen while casting and regen while not casting, the same ones the character sheet shows. When you chain-cast you're always inside the five-second rule, so only the while-casting rate counts. Spells you can only cast every few seconds (because of a cooldown) also get some normal regen between casts.
+
+If the game's while-casting number clearly leaves out one of those talents, the addon adds it, and says so when you hover the **Mana regen** tick box. In combat the game hides regen from addons, so the table uses the last values from out of combat. Regen buffs such as Blessing of Wisdom or Mana Spring Totem count only if they're on you when you click Refresh (and only if the game includes them in its numbers). Short effects like Spirit Tap and mana potions aren't predicted.
 
 **Downranking.** In WoW Forever, once you are more than 17 levels above the level a rank is learned at, that rank's coefficient shrinks by 5% of its full value for every level, until it gets nothing from your healing power. That's why an old rank's **Coef** can be much lower than a newer rank's. Hovering a row tells you when that rank starts and stops fading.
 
@@ -172,11 +181,12 @@ Type `/hra minimap` to hide or show it. The addon list button next to the minima
 ### Known limitations
 
 - The numbers have only been verified on English clients; the other languages are untested (see *Languages*).
-- Effects that only trigger sometimes (Inner Focus, Illumination, Renewed Hope, Litany of Light) aren't included.
+- Effects that only trigger sometimes (Inner Focus, Renewed Hope, Litany of Light) aren't included. Illumination is included as an average.
 - Coef and Base marked **~** are estimates until measured.
+- The OOM columns assume full mana and nothing but that one rank, with no breaks; real fights mix spells and pauses.
 
 ---
 
-**Version** 1.7.1 · **Author** MendeleevForever · **CurseForge project** 1762670
+**Version** 1.8.0 · **Author** MendeleevForever · **CurseForge project** 1762670
 
 Uses LibStub, CallbackHandler-1.0, LibDataBroker-1.1 and LibDBIcon-1.0 for the minimap button.
