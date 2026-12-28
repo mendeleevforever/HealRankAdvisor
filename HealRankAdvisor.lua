@@ -11,7 +11,7 @@ ns.HRA = HRA
 local L = ns.L                  -- translations (Locales.lua); unknown keys return the English text
 local PREFIX = "|cff00ff96HealRankAdvisor:|r "
 
-local VERSION = "1.8.0"
+local VERSION = "1.8.1"
 local GCD     = 1.5
 local DB        -- account-wide settings  (HealRankAdvisorDB)
 local CDB       -- per-character data     (HealRankAdvisorCharDB)
@@ -32,7 +32,6 @@ local DEFAULTS = {
 local CHAR_DEFAULTS = {
     observed      = {},     -- [spellID] = { dur = seconds, sig = talentSignature }
     samples       = {},     -- [spellID] = tooltip values at low/high healing power
-    healMode      = {},     -- [spell name] = whether talent healing % is in the tooltip
     dataVersion   = 0,
 }
 
@@ -1625,23 +1624,14 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     local slope, sLo, sHi = self:LearnSlope(e.id, playerLevel, sig, bonus, direct + hot, expectedPerSP,
         self.ctx and self.ctx.record)
 
-    -- Is the talent healing % already in the tooltip? Assumed yes (verified in game for
-    -- Improved Renew). Confirmed per spell once a rank that keeps its full +healing has
-    -- a measured coefficient: slope / base coefficient equals the multiplier in the tooltip.
-    CDB.healMode = CDB.healMode or {}
-    local healIncluded, healVerified = true, false
-    local hm = CDB.healMode[def.lname]
-    if hm and hm.sig == sig then healIncluded, healVerified = (hm.mode == "included"), true end
-    if slope and M > 1.005 and formulaShare >= 0.999 and (cd + ch) > 0 and slope >= 0.02 then
-        local ratio = slope / (cd + ch)
-        -- "missing" only when the measurement clearly sits at the untalented value
-        healIncluded = not (math.abs(ratio - 1) < math.abs(ratio - M) and ratio > 0.8 and ratio < 1.2)
-        healVerified = true
-        CDB.healMode[def.lname] = { mode = healIncluded and "included" or "missing", sig = sig }
-    end
-    if M <= 1.005 then healIncluded, healVerified = true, false end
-    local mult      = healIncluded and M or 1     -- healing % already inside the tooltip
-    local extraMult = healIncluded and 1 or M     -- healing % the addon has to apply
+    -- Talent healing % (Improved Renew, Improved Power Word: Shield, Spiritual Healing, ...)
+    -- is ALWAYS already in the spell's tooltip on WoW Forever (verified in game for Improved
+    -- Renew and Improved Power Word: Shield), so it is never applied again. It is only used
+    -- to estimate the coefficient until that has been measured.
+    -- (Up to 1.8.0 the addon tried to detect a talent missing from the tooltip by comparing
+    -- the measured coefficient with its own estimate. A wrong estimate, such as Power Word:
+    -- Shield's, made it apply Improved Power Word: Shield a second time. Removed.)
+    local mult = M
 
     local estD, estH = cd * share * mult, ch * share * mult     -- per point of +healing
     local perD, perH = estD, estH
@@ -1679,7 +1669,7 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     local critMult = 1
     if DB.crit and canCrit then critMult = 1 + (critTotal / 100) * 0.5 end
 
-    local directNoCrit = (directBase + bD) * extraMult
+    local directNoCrit = directBase + bD
     local directAvg = directNoCrit * critMult
 
     -- Divine Aegis: non-periodic crits also leave a shield worth X% of the crit heal.
@@ -1691,14 +1681,14 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
         aegis = directNoCrit * (critTotal / 100) * 1.5 * (aegisPct / 100)
         directAvg = directAvg + aegis
     end
-    local hotAvg    = (hotBase + bH) * durScale * extraMult * critMult
+    local hotAvg    = (hotBase + bH) * durScale * critMult
 
     -- Healing power coefficient and base heal of one cast on one target (no crit):
     --   coefficient = extra healing per point of healing power (measured from your
     --                 tooltips at two healing power values, else estimated)
     --   base heal   = what the cast heals with 0 healing power
-    local coefShown = (perD + perH * durScale) * extraMult
-    local baseHeal  = (directBase + hotBase * durScale) * extraMult
+    local coefShown = perD + perH * durScale
+    local baseHeal  = directBase + hotBase * durScale
     hot = hot * durScale
     local perTarget = directAvg + hotAvg
     local total     = perTarget * factor
@@ -1770,7 +1760,7 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     row.ttDur, row.effDur, row.durSrc = ttDur, (hot > 0) and effDur or nil, durSrc
     row.direct, row.hot, row.bD, row.bH = direct, hot, bD, bH
     row.cd, row.ch, row.mult = cd, ch, mult
-    row.healPct, row.healSrc, row.healIncluded, row.healVerified, row.extraMult = healPct, healSrc, healIncluded, healVerified, extraMult
+    row.healPct, row.healSrc = healPct, healSrc
     row.costPct, row.costSrc, row.clientCost = costPct, costSrc, clientCost
     row.refund, row.refundAmt, row.baseCost = refund, refundAmt, baseCost
     row.critTal, row.critSrc = critTal, critSrc
@@ -1779,7 +1769,7 @@ function HRA:ComputeEntry(e, mods, sig, bonus, critPct, playerLevel)
     row.coef, row.baseHeal = coefShown, baseHeal
     row.slope, row.slopeLo, row.slopeHi = slope, sLo, sHi
     row.tooltipHasBonus = includes
-    row.bonusAmt = (bD + bH * durScale) * extraMult
+    row.bonusAmt = bD + bH * durScale
     row.spellHealing = bonus
     row.playerLevel = playerLevel
     row.critMult, row.critPct, row.canCrit = critMult, critTotal, canCrit
@@ -2077,10 +2067,8 @@ local function RowOnEnter(self)
 
     -- Talent healing % and mana cost
     if r.healPct > 0 then
-        local state = not r.healIncluded and L["applied by addon (not in tooltip)"]
-            or (r.healVerified and L["in tooltip (verified)"] or L["assumed in tooltip"])
-        GT:AddDoubleLine(L["Talent healing:"], ("+%s%%  %s"):format(FmtSec(r.healPct), state), 0.8, 0.8, 0.8,
-            1, r.healIncluded and 1 or 0.9, r.healIncluded and 1 or 0.3)
+        GT:AddDoubleLine(L["Talent healing:"], ("+%s%%  %s"):format(FmtSec(r.healPct), L["already in the spell's tooltip"]),
+            0.8, 0.8, 0.8, 1, 1, 1)
         GT:AddLine("  " .. r.healSrc, 0.6, 0.6, 0.6, true)
     end
     if r.refund then
@@ -3002,8 +2990,8 @@ local function SlashHandler(msg)
         return
     elseif msg == "resetobs" then
         wipe(CDB.observed)
-        CDB.healMode, CDB.samples = {}, {}
-        CDB.costObs, CDB.costMode = nil, nil   -- leftovers from older versions
+        CDB.samples = {}
+        CDB.healMode, CDB.costObs, CDB.costMode = nil, nil, nil   -- leftovers from older versions
         print(PREFIX .. L["learned durations and measurements cleared."])
         if MainFrame and MainFrame:IsShown() then HRA:Refresh() end
         return
@@ -3080,9 +3068,12 @@ function handlers.ADDON_LOADED(loadedName)
     -- tooltips and could be wrong: start them over once.
     -- 1.5.1 changed how readings are checked and how the talent signature is built.
     if (CDB.dataVersion or 0) < 3 then
-        CDB.samples, CDB.healMode = {}, {}
+        CDB.samples = {}
         CDB.dataVersion = 3
     end
+    -- Up to 1.8.0 a per-spell "talent missing from the tooltip" verdict was saved here; it
+    -- could wrongly apply Improved Power Word: Shield twice. No longer used: removed.
+    CDB.healMode = nil
     Safe(HRA.SetupMinimapButton, HRA)
     Safe(HRA.SetupSettings, HRA)
 end

@@ -114,9 +114,6 @@ T.deDE = {
     ["%.1f%%  (x%.3f on %s)"] = "%.1f%%  (x%.3f auf %s)",
     ["%.1f%% character sheet + %s%% talents (%s)"] = "%.1f%% Charakterwerte + %s%% Talente (%s)",
     ["%.1f%% character sheet, no crit talents for this spell"] = "%.1f%% Charakterwerte, keine Krit-Talente für diesen Zauber",
-    ["applied by addon (not in tooltip)"] = "vom Addon angewendet (nicht im Tooltip)",
-    ["in tooltip (verified)"] = "im Tooltip (bestätigt)",
-    ["assumed in tooltip"] = "vermutlich im Tooltip",
     ["Talent healing:"] = "Talent-Heilung:",
     ["Mana back on crit:"] = "Mana zurück bei Krit:",
     ["-%.1f per cast on average"] = "-%.1f pro Zauber im Durchschnitt",
@@ -258,6 +255,7 @@ T.deDE = {
     ["Include mana regeneration"] = "Manaregeneration einrechnen",
     ["mana regen while casting: %s%% of Spirit regen continues  (%s)"] = "Manaregeneration beim Zaubern: %s%% der Regeneration durch Willenskraft laufen weiter  (%s)",
     ["regen per cast: %.1f/s for %ss, all inside the 5-second rule"] = "Regeneration pro Zauber: %.1f/s für %ss, ganz innerhalb der 5-Sekunden-Regel",
+    ["already in the spell's tooltip"] = "bereits im Tooltip des Zaubers",
 }
 
 T.frFR = {
@@ -338,9 +336,6 @@ T.frFR = {
     ["%.1f%%  (x%.3f on %s)"] = "%.1f%%  (x%.3f sur %s)",
     ["%.1f%% character sheet + %s%% talents (%s)"] = "%.1f%% fiche de personnage + %s%% talents (%s)",
     ["%.1f%% character sheet, no crit talents for this spell"] = "%.1f%% fiche de personnage, aucun talent de critique pour ce sort",
-    ["applied by addon (not in tooltip)"] = "appliqué par l'addon (absent de l'infobulle)",
-    ["in tooltip (verified)"] = "dans l'infobulle (vérifié)",
-    ["assumed in tooltip"] = "supposé dans l'infobulle",
     ["Talent healing:"] = "Soins des talents :",
     ["Mana back on crit:"] = "Mana rendu sur critique :",
     ["-%.1f per cast on average"] = "-%.1f par lancer en moyenne",
@@ -484,6 +479,7 @@ T.frFR = {
     ["Include mana regeneration"] = "Inclure la régénération de mana",
     ["mana regen while casting: %s%% of Spirit regen continues  (%s)"] = "régénération de mana en incantation : %s%% de la régénération par l'Esprit continue  (%s)",
     ["regen per cast: %.1f/s for %ss, all inside the 5-second rule"] = "régénération par lancer : %.1f/s pendant %ss, entièrement dans la règle des 5 s",
+    ["already in the spell's tooltip"] = "déjà inclus dans l'infobulle du sort",
 }
 
 T.esES = {
@@ -565,9 +561,6 @@ T.esES = {
     ["%.1f%%  (x%.3f on %s)"] = "%.1f%%  (x%.3f en %s)",
     ["%.1f%% character sheet + %s%% talents (%s)"] = "%.1f%% hoja de personaje + %s%% talentos (%s)",
     ["%.1f%% character sheet, no crit talents for this spell"] = "%.1f%% hoja de personaje, sin talentos de crítico para este hechizo",
-    ["applied by addon (not in tooltip)"] = "aplicado por el addon (no está en la descripción)",
-    ["in tooltip (verified)"] = "en la descripción (comprobado)",
-    ["assumed in tooltip"] = "se supone en la descripción",
     ["Talent healing:"] = "Sanación de talentos:",
     ["Mana back on crit:"] = "Maná devuelto con crítico:",
     ["-%.1f per cast on average"] = "-%.1f por lanzamiento de media",
@@ -712,6 +705,7 @@ T.esES = {
     ["Include mana regeneration"] = "Incluir la regeneración de maná",
     ["mana regen while casting: %s%% of Spirit regen continues  (%s)"] = "regeneración de maná al lanzar: sigue el %s%% de la regeneración por Espíritu  (%s)",
     ["regen per cast: %.1f/s for %ss, all inside the 5-second rule"] = "regeneración por lanzamiento: %.1f/s durante %ss, todo dentro de la regla de 5 s",
+    ["already in the spell's tooltip"] = "ya incluido en la descripción del hechizo",
 }
 
 T.ptBR = {
@@ -792,9 +786,6 @@ T.ptBR = {
     ["%.1f%%  (x%.3f on %s)"] = "%.1f%%  (x%.3f em %s)",
     ["%.1f%% character sheet + %s%% talents (%s)"] = "%.1f%% ficha do personagem + %s%% talentos (%s)",
     ["%.1f%% character sheet, no crit talents for this spell"] = "%.1f%% ficha do personagem, nenhum talento de crítico para este feitiço",
-    ["applied by addon (not in tooltip)"] = "aplicado pelo addon (não está na descrição)",
-    ["in tooltip (verified)"] = "na descrição (verificado)",
-    ["assumed in tooltip"] = "presumido na descrição",
     ["Talent healing:"] = "Cura de talentos:",
     ["Mana back on crit:"] = "Mana devolvida no crítico:",
     ["-%.1f per cast on average"] = "-%.1f por lançamento em média",
@@ -938,6 +929,7 @@ T.ptBR = {
     ["Include mana regeneration"] = "Incluir a regeneração de mana",
     ["mana regen while casting: %s%% of Spirit regen continues  (%s)"] = "regeneração de mana ao lançar: %s%% da regeneração por Espírito continua  (%s)",
     ["regen per cast: %.1f/s for %ss, all inside the 5-second rule"] = "regeneração por lançamento: %.1f/s por %ss, tudo dentro da regra dos 5 s",
+    ["already in the spell's tooltip"] = "já incluído na descrição do feitiço",
 }
 
 T.ruRU = {
@@ -1021,9 +1013,6 @@ T.ruRU = {
     ["%.1f%%  (x%.3f on %s)"] = "%.1f%%  (x%.3f на %s)",
     ["%.1f%% character sheet + %s%% talents (%s)"] = "%.1f%% из характеристик + %s%% от талантов (%s)",
     ["%.1f%% character sheet, no crit talents for this spell"] = "%.1f%% из характеристик, нет талантов на крит для этого заклинания",
-    ["applied by addon (not in tooltip)"] = "применено аддоном (нет в подсказке)",
-    ["in tooltip (verified)"] = "в подсказке (проверено)",
-    ["assumed in tooltip"] = "предположительно в подсказке",
     ["Talent healing:"] = "Исцеление от талантов:",
     ["Mana back on crit:"] = "Возврат маны при крите:",
     ["-%.1f per cast on average"] = "-%.1f в среднем за применение",
@@ -1173,6 +1162,7 @@ T.ruRU = {
     ["Include mana regeneration"] = "Учитывать восполнение маны",
     ["mana regen while casting: %s%% of Spirit regen continues  (%s)"] = "восполнение маны при применении: продолжается %s%% восполнения от духа  (%s)",
     ["regen per cast: %.1f/s for %ss, all inside the 5-second rule"] = "восполнение за применение: %.1f/с в течение %sс, всё по правилу 5 сек.",
+    ["already in the spell's tooltip"] = "уже учтено в подсказке заклинания",
 }
 
 T.esMX = T.esES      -- Latin American Spanish uses the same text

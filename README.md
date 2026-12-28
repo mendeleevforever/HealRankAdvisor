@@ -131,7 +131,7 @@ If the game's while-casting number clearly leaves out one of those talents, the 
 
 **Illumination** (Holy paladins) is included: crits with Flash of Light, Holy Light, Light's Vigil or Holy Shock can give back half the spell's base mana cost. The Mana column shows the average cost per cast after that refund, which raises HPM. Each cast refunds at most once: for Light's Vigil, the refund happens if at least one of the party heals crits. It depends on crits, so it's only counted while **Crit** is ticked.
 
-**Talents** are read automatically, including cast time, HoT duration, healing, mana cost and crit talents. Crit talents count whether they name your heals, a school ("your Holy spells") or every spell, such as the Shaman talent Thundering Strikes ("all spells and attacks"). Crit that only applies to melee or ranged attacks is ignored. Type `/hra talents` to see what was found. Effects that only happen sometimes (like Inner Focus) aren't counted.
+**Talents** are read automatically, including cast time, HoT duration, healing, mana cost and crit talents. Crit talents count whether they name your heals, a school ("your Holy spells") or every spell, such as the Shaman talent Thundering Strikes ("all spells and attacks"). Crit that only applies to melee or ranged attacks is ignored. Type `/hra talents` to see what was found. Effects that only happen sometimes (like Inner Focus) aren't counted. Talents that increase healing or absorbs, such as Improved Renew or Improved Power Word: Shield, are already part of the spell's own tooltip, so the addon uses that value as it is and never adds them a second time.
 
 **WoW Forever heals the addon doesn't know by name** are detected automatically and marked **(auto)**. Their Coef and Base are rough guesses until measured.
 
@@ -187,6 +187,6 @@ Type `/hra minimap` to hide or show it. The addon list button next to the minima
 
 ---
 
-**Version** 1.8.0 · **Author** MendeleevForever · **CurseForge project** 1762670
+**Version** 1.8.1 · **Author** MendeleevForever · **CurseForge project** 1762670
 
 Uses LibStub, CallbackHandler-1.0, LibDataBroker-1.1 and LibDBIcon-1.0 for the minimap button.
